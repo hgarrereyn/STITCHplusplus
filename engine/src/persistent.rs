@@ -60,10 +60,21 @@ pub fn forward_dict(dt: usize, tok: &[u8]) {
     unsafe { write_all(ctl, &m) };
 }
 
+/// Redirect fd 2 (stderr) to /dev/null in a forked worker child so sanitizer reports from crashing
+/// target executions do not flood the campaign log, while keeping the parent fuzzer's stderr open.
+pub unsafe fn silence_stderr() {
+    let fd = libc::open(b"/dev/null\0".as_ptr() as *const libc::c_char, libc::O_WRONLY);
+    if fd >= 0 {
+        libc::dup2(fd, 2);
+        libc::close(fd);
+    }
+}
+
 pub struct PersistentExecutor<OT> {
     observers: OT,
     timeout: Duration,
     max_runs: u32,
+    quiet: bool,
     shm: *mut u8, // [u64 len][program bytes]
     child: libc::pid_t,
     cmd_w: i32,
@@ -77,7 +88,7 @@ pub struct PersistentExecutor<OT> {
 }
 
 impl<OT> PersistentExecutor<OT> {
-    pub fn new(observers: OT, timeout: Duration, max_runs: u32) -> Self {
+    pub fn new(observers: OT, timeout: Duration, max_runs: u32, quiet: bool) -> Self {
         let shm = unsafe {
             libc::mmap(std::ptr::null_mut(), PROG_CAP + 8, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0)
         };
@@ -93,6 +104,7 @@ impl<OT> PersistentExecutor<OT> {
             observers,
             timeout,
             max_runs: max_runs.max(1),
+            quiet,
             shm: shm as *mut u8,
             child: 0,
             cmd_w: -1,
@@ -103,7 +115,7 @@ impl<OT> PersistentExecutor<OT> {
             prof,
         };
         if std::env::var_os("STITCH_NO_ZYGOTE").is_none() {
-            ex.zygote = unsafe { start_zygote(ex.shm) };
+            ex.zygote = unsafe { start_zygote(ex.shm, quiet) };
         }
         ex
     }
@@ -142,6 +154,9 @@ impl<OT> PersistentExecutor<OT> {
             if pid == 0 {
                 libc::close(cmd[1]);
                 libc::close(done[0]);
+                if self.quiet {
+                    silence_stderr();
+                }
                 worker_loop(self.shm, cmd[0], done[1]);
             }
             libc::close(cmd[0]);
@@ -264,7 +279,7 @@ unsafe fn worker_loop(shm: *mut u8, cmd_r: i32, done_w: i32) -> ! {
 ///   'W' u32 pid          wait for a worker that died -> i32 wait status
 ///   'T' u32 dt, u32 len, bytes   add a learned dictionary token (as the fuzzer process did)
 /// Retired workers are reaped at the next 'F'.
-unsafe fn start_zygote(shm: *mut u8) -> Option<(libc::pid_t, i32)> {
+unsafe fn start_zygote(shm: *mut u8, quiet: bool) -> Option<(libc::pid_t, i32)> {
     let mut sv = [0i32; 2];
     if libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) != 0 {
         return None;
@@ -281,6 +296,9 @@ unsafe fn start_zygote(shm: *mut u8) -> Option<(libc::pid_t, i32)> {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         if libc::getppid() != parent {
             libc::_exit(0);
+        }
+        if quiet {
+            silence_stderr();
         }
         zygote_main(sv[1], shm);
     }

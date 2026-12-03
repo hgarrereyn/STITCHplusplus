@@ -165,6 +165,9 @@ jobs:
       - name: CLI flow
         if: matrix.lang != 'cpp'
         run: python3 tests/languages.py --secs "$STITCH_TEST_SECS" ${{ matrix.lang }}
+      - name: sanitizer combinations
+        if: matrix.lang == 'cpp' || matrix.lang == 'objc' || matrix.lang == 'rust'
+        run: python3 tests/sanitizers.py ${{ matrix.lang }}
       - name: logs on failure
         if: failure()
         run: |

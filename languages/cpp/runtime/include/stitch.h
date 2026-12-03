@@ -535,7 +535,8 @@ namespace detail {
 template <class T>
 inline T load_le(const uint8_t* b, size_t n) {
     T v{};
-    std::memcpy(&v, b, n < sizeof(T) ? n : sizeof(T));
+    size_t k = n < sizeof(T) ? n : sizeof(T);
+    if (k) std::memcpy(&v, b, k);
     return v;
 }
 inline std::string to_str(const std::vector<uint8_t>& v) { return std::string(v.begin(), v.end()); }
@@ -739,7 +740,8 @@ struct Raw {
     static Raw decode(const uint8_t* b, size_t n, uint8_t) {
         Raw r;
         std::memset(&r.v, 0, sizeof(T));
-        std::memcpy(&r.v, b, n < sizeof(T) ? n : sizeof(T));
+        size_t k = n < sizeof(T) ? n : sizeof(T);
+        if (k) std::memcpy(&r.v, b, k);
         return r;
     }
     static detail::ParamDesc desc() {

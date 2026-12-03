@@ -149,11 +149,10 @@ fn real_main(args: Vec<String>) -> Result<i32, String> {
                     .exec();
                 return Err(format!("re-exec failed: {err}"));
             }
-            if rest.iter().any(|a| a == "--quiet") {
-                // children's sanitizer reports would flood the terminal; keep them out
-                let devnull = std::fs::OpenOptions::new().write(true).open("/dev/null").map_err(|e| e.to_string())?;
-                use std::os::fd::AsRawFd;
-                unsafe { libc::dup2(devnull.as_raw_fd(), 2) };
+            let quiet = rest.iter().any(|a| a == "--quiet");
+            if quiet {
+                // silence worker children's stderr (not this process's own errors/panics/sanitizer aborts)
+                worker::set_quiet(true);
             }
             // worker runtimes instrument the code under test only while fuzzing (exec / triage
             // runs start faster without it)

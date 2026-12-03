@@ -424,7 +424,9 @@ inline bool global_has(const char* key) { return detail::globals().m.count(key) 
 // ---------------------------------------------------------------------------------------------
 class Source {
    public:
-    Source(const char* b, size_t len) : buf_((const uint8_t*)b, (const uint8_t*)b + len) {}
+    Source(const char* b, size_t len) {
+        if (len) buf_.assign((const uint8_t*)b, (const uint8_t*)b + len);
+    }
     uint8_t u8() { return (uint8_t)uint(1); }
     uint16_t u16() { return (uint16_t)uint(2); }
     uint32_t u32() { return (uint32_t)uint(4); }
@@ -517,7 +519,7 @@ class Source {
     uint64_t uint(size_t w) {
         uint64_t v = 0;
         size_t n = std::min(w, remaining());
-        memcpy(&v, buf_.data() + pos_, n);
+        if (n) memcpy(&v, buf_.data() + pos_, n);
         pos_ += n;
         if (n < w) exhausted_ = true;
         return v;
@@ -608,7 +610,9 @@ template <size_t Max, class Tag = void>
 struct Bytes {
     std::vector<uint8_t> buf;
     Bytes() = default;
-    explicit Bytes(const char* p, size_t n) : buf((const uint8_t*)p, (const uint8_t*)p + n) {}
+    explicit Bytes(const char* p, size_t n) {
+        if (n) buf.assign((const uint8_t*)p, (const uint8_t*)p + n);
+    }
     const uint8_t* data() const { return buf.data(); }
     uint8_t* data() { return buf.data(); }
     size_t size() const { return buf.size(); }
@@ -653,7 +657,9 @@ template <size_t Max, class Tag = void>
 struct File {
     std::vector<uint8_t> buf;
     std::shared_ptr<detail::TmpFile> f;
-    File(const char* p, size_t n) : buf((const uint8_t*)p, (const uint8_t*)p + n), f(std::make_shared<detail::TmpFile>(buf)) {}
+    File(const char* p, size_t n)
+        : buf(n ? std::vector<uint8_t>((const uint8_t*)p, (const uint8_t*)p + n) : std::vector<uint8_t>{}),
+          f(std::make_shared<detail::TmpFile>(buf)) {}
     const char* path() const { return f->path.c_str(); }
     const uint8_t* data() const { return buf.data(); }
     size_t size() const { return buf.size(); }
@@ -664,7 +670,8 @@ struct Raw {
     T v;
     Raw(const char* p, size_t n) {
         memset(&v, 0, sizeof(T));
-        memcpy(&v, p, n < sizeof(T) ? n : sizeof(T));
+        size_t k = n < sizeof(T) ? n : sizeof(T);
+        if (k) memcpy(&v, p, k);
     }
     operator T&() { return v; }
     operator const T&() const { return v; }
