@@ -158,8 +158,8 @@ class Source:
             pass
         if _git("status", "--porcelain", "--untracked-files=no", *spec, cwd=top, check=False):
             return None  # uncommitted changes: the reproducer bundles the files instead
-        if not _git("branch", "-r", "--contains", commit, cwd=top, check=False):
-            return None  # not pushed
+        if not _git("branch", "-r", "--list", "origin/*", "--contains", commit, cwd=top, check=False):
+            return None  # not pushed to an origin branch (e.g. local-only or CI refs/remotes/pull/N/merge)
         sub = str(src.relative_to(top))
         return {"git": url, "commit": commit, "subdir": "" if sub == "." else sub,
                 "submodules": (top / ".gitmodules").exists()}

@@ -75,9 +75,19 @@ pub struct Client {
     plan: Option<String>,
     pub max_runs: u32,
     rss_limit: usize,
+    quiet: bool,
 }
 
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+
+/// Suppress stderr of spawned worker children (used by `fuzz --quiet`).
+pub fn set_quiet(quiet: bool) {
+    if let Ok(mut g) = CLIENT.lock() {
+        if let Some(c) = g.as_mut() {
+            c.quiet = quiet;
+        }
+    }
+}
 
 /// True in the `stitch-engine` binary once a worker command is configured.
 pub fn active() -> bool {
@@ -85,7 +95,7 @@ pub fn active() -> bool {
 }
 
 /// Run `f` on the global client, starting the worker on first use (after `fuzz` has re-executed
-/// itself and redirected stderr). Exits the process if the worker cannot start.
+/// itself and configured quiet mode). Exits the process if the worker cannot start.
 pub fn with<R>(f: impl FnOnce(&mut Client) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     let c = g.as_mut().expect("worker client not installed");
@@ -117,6 +127,7 @@ pub fn install(cmd: &str) -> Result<(), String> {
         plan: None,
         max_runs: u32::MAX,
         rss_limit: std::env::var("STITCH_WORKER_RSS_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(2048) << 20,
+        quiet: false,
     };
     *CLIENT.lock().unwrap() = Some(c);
     Ok(())
@@ -166,6 +177,7 @@ impl Client {
     fn spawn(&mut self) -> Result<(), String> {
         let (to_r, to_w) = pipe();
         let (from_r, from_w) = pipe();
+        let quiet = self.quiet;
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c").arg(format!("exec {}", self.cmd)).env("STITCH_WORKER_MODE", "1");
         unsafe {
@@ -178,6 +190,9 @@ impl Client {
                 }
                 libc::close(a);
                 libc::close(b);
+                if quiet {
+                    crate::persistent::silence_stderr();
+                }
                 // library output on stdout would interleave with nothing useful: send it to stderr
                 libc::dup2(2, 1);
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);

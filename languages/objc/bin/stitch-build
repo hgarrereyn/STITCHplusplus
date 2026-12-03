@@ -437,8 +437,8 @@ def main():
     cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
     b = cfg.get("build", {})
     san = b.get("sanitizers")
-    if san:
-        os.environ["STITCH_SANITIZERS"] = ",".join(san) if isinstance(san, list) else str(san)
+    if san is not None:
+        os.environ["STITCH_SANITIZERS"] = (",".join(san) if isinstance(san, list) else str(san)) or "none"
     if a.standalone:
         return standalone(a, proj, cfg)
 

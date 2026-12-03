@@ -700,7 +700,10 @@ def compile_cmd(p, src_rel: str, binary="/tmp/stitch-standalone") -> str:
     d = str(Path(src_rel).parent) or "."
     cc = "clang" if is_c else f"clang++ -std={std}"
     tail = "" if is_c else " -lstdc++"
-    return (f"{cc} $(stitch-flags --no-cov) -I{_q(d)} -I.stitch/include {cflags} {_q(src_rel)} "
+    # Without -fsanitize=..., clang does not link the runtime that defines weak __sanitizer_cov_*
+    # stubs for the fuzz-instrumented library in the project image; -fsanitize-coverage pulls it in.
+    sancov = "" if p.sanitizers else " -fsanitize-coverage=trace-pc-guard"
+    return (f"{cc} $(stitch-flags --no-cov){sancov} -I{_q(d)} -I.stitch/include {cflags} {_q(src_rel)} "
             f"{ldflags}{tail} -lm -lpthread -o {binary}")
 
 
@@ -736,7 +739,7 @@ def try_cpp(p, image, src_rel: str, timeout=60, leaks=False):
               # unbuffered: a reproducer that prints its finding and then aborts must not lose the text
               f"stdbuf -o0 -e0 {binary} >&2\n")
     san = p.cfg["build"].get("sanitizers")
-    env = {"STITCH_SANITIZERS": ",".join(san) if isinstance(san, list) else str(san)} if san else {}
+    env = {"STITCH_SANITIZERS": (",".join(san) if isinstance(san, list) else str(san)) or "none"} if san is not None else {}
     r = docker.run(p, image, ["sh", "-c", script], capture=True, env=env, timeout=timeout + 300)
     output = (r.stderr or "") + (r.stdout or "")
     if r.returncode == 201:
@@ -1078,11 +1081,11 @@ def try_many(p, image, srcs, timeout=30, leaks=False):
     one = ["#!/bin/sh", "# usage: one.sh SRC  (writes SRC.cc / SRC.run / SRC.rc)", 'src="$1"; bin="/tmp/bin-$(echo "$src" | tr / _)"',
            compile_cmd(p, "$SRC_PLACEHOLDER", "$bin").replace("'$SRC_PLACEHOLDER'", '"$src"').replace("$SRC_PLACEHOLDER", '"$src"').replace("-I. ", '-I"$(dirname "$src")" ', 1)
            + ' 2>"$src.cc" || { echo 201 > "$src.rc"; exit 0; }',
-           f'STITCH_REPRO_TRACE=1 ASAN_OPTIONS={asan_options(leaks)} timeout {timeout} "$bin" >"$src.run" 2>&1; echo $? > "$src.rc"; rm -f "$bin"']
+           f'STITCH_REPRO_TRACE=1 ASAN_OPTIONS={asan_options(leaks)} UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 timeout {timeout} "$bin" >"$src.run" 2>&1; echo $? > "$src.rc"; rm -f "$bin"']
     one_rel = _batch_script(p, "one.sh", "\n".join(one) + "\n")
     lst = _batch_script(p, "srcs.txt", "\n".join(str(Path(s).resolve().relative_to(p.root.resolve())) for s in srcs) + "\n")
     san = p.cfg["build"].get("sanitizers")
-    env = {"STITCH_SANITIZERS": ",".join(san) if isinstance(san, list) else str(san)} if san else {}
+    env = {"STITCH_SANITIZERS": (",".join(san) if isinstance(san, list) else str(san)) or "none"} if san is not None else {}
     docker.run(p, image, ["sh", "-c", f'xargs -P "$(nproc)" -n 1 sh {one_rel} < {lst}'], capture=True, env=env,
                timeout=(timeout + 60) * len(srcs) + 300)
     res = []

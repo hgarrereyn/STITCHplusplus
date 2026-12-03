@@ -136,8 +136,8 @@ def main():
     cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
     b = cfg.get("build", {})
     san = b.get("sanitizers")
-    if san:
-        os.environ["STITCH_SANITIZERS"] = ",".join(san) if isinstance(san, list) else str(san)
+    if san is not None:
+        os.environ["STITCH_SANITIZERS"] = (",".join(san) if isinstance(san, list) else str(san)) or "none"
     out = Path(a.out) if a.out else proj / ".stitch" / "build"
     objdir = out / "obj"
     objdir.mkdir(parents=True, exist_ok=True)

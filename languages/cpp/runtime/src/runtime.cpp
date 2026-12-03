@@ -176,7 +176,7 @@ static uint32_t intern(const std::string& s) {
     memcpy(p, &h, 4);
     uint16_t l16 = (uint16_t)len;
     memcpy(p + 4, &l16, 2);
-    memcpy(p + 6, s.data(), len);
+    if (len) memcpy(p + 6, s.data(), len);
     r->str_used += 6 + (uint32_t)len;
     g_strings_seen.insert(h);
     return h;
@@ -480,6 +480,7 @@ struct Source::Impl {
     // Read n bytes; in generation mode, synthesize them with `synth` when the buffer ends.
     template <class Synth>
     void draw(uint8_t* out, size_t n, Synth synth) {
+        if (n == 0) return;
         if (pos + n <= buf.size()) {
             memcpy(out, buf.data() + pos, n);
             pos += n;
@@ -558,9 +559,11 @@ struct Source::Impl {
         if (synthesized) {
             // content was generated together with the prefix; append it verbatim
             if (buf.size() + len <= cap) {
-                buf.insert(buf.end(), content.begin(), content.begin() + len);
-                memcpy(out.data(), content.data(), len);
-                pos += len;
+                if (len) {
+                    buf.insert(buf.end(), content.begin(), content.begin() + len);
+                    memcpy(out.data(), content.data(), len);
+                    pos += len;
+                }
                 return out;
             }
             out.clear();
@@ -569,7 +572,7 @@ struct Source::Impl {
         }
         size_t avail = buf.size() > pos ? buf.size() - pos : 0;
         size_t n = std::min(len, avail);
-        memcpy(out.data(), buf.data() + pos, n);
+        if (n) memcpy(out.data(), buf.data() + pos, n);
         pos += n;
         if (n < len) {
             out.resize(n);
@@ -580,7 +583,7 @@ struct Source::Impl {
 };
 
 Source::Source(const uint8_t* b, size_t len, size_t cap) : impl_(new Impl()) {
-    impl_->buf.assign(b, b + len);
+    if (len) impl_->buf.assign(b, b + len);
     impl_->cap = std::max(cap, len);
     if (g_plan && g_in_exec && !g_plan_quiet && g_cur_node >= 0) impl_->log_id = g_plan_src_next++;
 }
@@ -817,6 +820,7 @@ std::vector<uint8_t> decode_param(int dt, const uint8_t* buf, size_t len, uint8_
         return out;
     }
     size_t n = std::min(len, max);
+    if (!n) return {};
     return std::vector<uint8_t>(buf, buf + n);
 }
 }  // namespace detail
@@ -977,10 +981,11 @@ struct Reader {
         return v;
     }
     std::vector<uint8_t> bytes(size_t len) {
-        if (off + len > n) {
+        if (len > n - off) {
             ok = false;
             return {};
         }
+        if (len == 0) return {};
         std::vector<uint8_t> v(p + off, p + off + len);
         off += len;
         return v;
@@ -1060,7 +1065,8 @@ static std::string describe_param(const ParamDesc& p, const std::vector<uint8_t>
         case PKind::OneOf:
         case PKind::Flags: {
             int64_t v = 0;
-            memcpy(&v, raw.data(), std::min<size_t>(raw.size(), p.kind == PKind::Bool ? 1 : std::min<size_t>(8, p.size)));
+            size_t n = std::min<size_t>(raw.size(), p.kind == PKind::Bool ? 1 : std::min<size_t>(8, p.size));
+            if (n) memcpy(&v, raw.data(), n);
             if (p.kind == PKind::Bool) return (v & 1) ? "true" : "false";
             if (p.kind == PKind::Float) {
                 double d = 0;
@@ -1178,7 +1184,8 @@ static std::string plan_param(const ParamDesc& p, const std::vector<uint8_t>& ra
         }
         case PKind::Float: {
             uint64_t v = 0;
-            memcpy(&v, raw.data(), std::min<size_t>(raw.size(), p.size));
+            size_t n = std::min<size_t>(raw.size(), std::min<size_t>(8, p.size));
+            if (n) memcpy(&v, raw.data(), n);
             char b[64], c[64];
             if (p.size == 4) {
                 float f;
@@ -1589,7 +1596,7 @@ int stitch_has_decoder(int dt) { return dt >= 0 && dt < (int)reg().datatypes.siz
 
 size_t stitch_decode(int dt, const uint8_t* choices, size_t n, uint8_t* out, size_t cap) {
     auto v = decode_param(dt, choices, n, 1, cap);
-    memcpy(out, v.data(), v.size());
+    if (!v.empty()) memcpy(out, v.data(), v.size());
     return v.size();
 }
 
@@ -1606,7 +1613,7 @@ size_t stitch_generate(int dt, uint64_t seed, const uint8_t* prefix, size_t plen
     }
     auto& b = s.impl()->buf;
     size_t n = std::min(b.size(), cap);
-    memcpy(out, b.data(), n);
+    if (n) memcpy(out, b.data(), n);
     return n;
 }
 
@@ -1621,7 +1628,7 @@ size_t stitch_decode_spans(int dt, const uint8_t* choices, size_t n, uint32_t* o
     } catch (...) {
     }
     size_t k = std::min(spans.size() / 3, max_spans);
-    memcpy(out, spans.data(), k * 3 * sizeof(uint32_t));
+    if (k) memcpy(out, spans.data(), k * 3 * sizeof(uint32_t));
     return k;
 }
 
@@ -1637,7 +1644,7 @@ size_t stitch_decode_items(int dt, const uint8_t* choices, size_t n, uint32_t* o
     }
     s.impl()->finish_items();
     size_t k = std::min(items.size() / 4, max_items);
-    memcpy(out, items.data(), k * 4 * sizeof(uint32_t));
+    if (k) memcpy(out, items.data(), k * 4 * sizeof(uint32_t));
     return k;
 }
 
@@ -1645,7 +1652,7 @@ void stitch_dict_add(int dt, const uint8_t* tok, size_t len) {
     auto& r = reg();
     if (dt < 0 || dt >= (int)r.datatypes.size()) return;
     auto& d = r.datatypes[dt].dict;
-    std::string t((const char*)tok, len);
+    std::string t(len ? (const char*)tok : "", len);
     if (d.size() < 4096 && std::find(d.begin(), d.end(), t) == d.end()) d.push_back(t);
 }
 

@@ -305,10 +305,15 @@ pub fn run(cfg: FuzzConfig) -> Result<(), Error> {
             tuple_list!(edges_observer),
             Duration::from_millis(cfg.timeout_ms),
             cfg.persistent,
+            cfg.quiet,
         );
         campaign!(cfg, fuzzer, executor, state, mgr, n_edges)
     } else {
+        let quiet_child = cfg.quiet;
         let mut harness = |input: &Program| {
+            if quiet_child {
+                unsafe { crate::persistent::silence_stderr() };
+            }
             let b = input.serialize();
             if unsafe { ffi::stitch_exec(b.as_ptr(), b.len(), 0) } == ffi::EXEC_FINDING {
                 ExitKind::Crash

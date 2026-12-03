@@ -157,6 +157,7 @@ NSString* lossy_utf8(const uint8_t* b, size_t n) {
 std::string utf8(NSString* s) {
     if (!s) return "";
     NSData* d = [s dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+    if (!d.length) return "";
     return std::string((const char*)d.bytes, d.length);
 }
 
@@ -164,6 +165,7 @@ std::vector<uint8_t> as_bytes(id v) {
     if (!v || v == [NSNull null]) return {};
     if ([v isKindOfClass:[NSData class]]) {
         NSData* d = v;
+        if (!d.length) return {};
         return std::vector<uint8_t>((const uint8_t*)d.bytes, (const uint8_t*)d.bytes + d.length);
     }
     std::string t = utf8([v isKindOfClass:[NSString class]] ? (NSString*)v : [v description]);
@@ -508,7 +510,8 @@ void stitch_objc_endpoint(const char* name, const char* file, void (*invoke)(voi
     std::vector<int> it, ot;
     std::vector<bool> take, opt;
     std::vector<ParamDesc> ps;
-    std::vector<uint8_t> order(arg_is_obj, arg_is_obj + n_args);
+    std::vector<uint8_t> order;
+    if (n_args > 0) order.assign(arg_is_obj, arg_is_obj + n_args);
     int ni = 0, np = 0;
     for (int i = 0; i < n_args; i++) {
         if (arg_is_obj[i]) {
@@ -547,7 +550,8 @@ void* stitch_objc_in(void* ctx, int32_t k) { return *(void**)C(ctx).in[k]; }
 
 uint64_t stitch_objc_bits(void* ctx, int32_t k) {
     uint64_t v = 0;
-    memcpy(&v, C(ctx).pbuf[k], C(ctx).plen[k] < 8 ? C(ctx).plen[k] : 8);
+    size_t n = C(ctx).plen[k] < 8 ? C(ctx).plen[k] : 8;
+    if (n) memcpy(&v, C(ctx).pbuf[k], n);
     return v;
 }
 double stitch_objc_f64(void* ctx, int32_t k) {
@@ -600,8 +604,9 @@ NSString* stitch_objc_file(void* ctx, int32_t k, size_t max, const char* datatyp
     return [NSString stringWithUTF8String:p.c_str()];
 }
 void stitch_objc_raw(void* ctx, int32_t k, void* out, size_t n) {
-    memset(out, 0, n);
-    memcpy(out, C(ctx).pbuf[k], C(ctx).plen[k] < n ? C(ctx).plen[k] : n);
+    if (n) memset(out, 0, n);
+    size_t m = C(ctx).plen[k] < n ? C(ctx).plen[k] : n;
+    if (m) memcpy(out, C(ctx).pbuf[k], m);
 }
 id stitch_objc_val(void* ctx, int32_t k, const char* datatype, size_t max) {
     Ctx& c = C(ctx);
@@ -782,7 +787,7 @@ void STCallBails(int node, const char* name, void (^call)(void)) {
 NSString* STString(const char* bytes, size_t len) { return lossy_utf8((const uint8_t*)bytes, len); }
 const char* STCString(const char* bytes, size_t len) {
     char* p = (char*)malloc(len + 1);
-    memcpy(p, bytes, len);
+    if (len) memcpy(p, bytes, len);
     p[len] = 0;
     return p;
 }

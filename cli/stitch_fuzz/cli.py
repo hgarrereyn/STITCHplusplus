@@ -33,6 +33,15 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def _clip_err(s: str, limit: int = 4000) -> str:
+    """Keep both the head (sanitizer/error banner) and tail (summary) of long stderr/logs."""
+    s = (s or "").strip()
+    if len(s) <= limit:
+        return s
+    half = limit // 2
+    return s[:half] + "\n... (truncated) ...\n" + s[-half:]
+
+
 # =============================================================================================
 # build
 # =============================================================================================
@@ -380,7 +389,10 @@ def cmd_fuzz(a):
             print(f"campaign '{a.name}' finished: " + summary_line(s))
             print(f"  stitch crashes {a.name}    triage crashes\n  stitch status {a.name}     what blocks the fuzzer")
         else:
-            print(f"campaign '{a.name}' produced no statistics (see .stitch/campaigns/{a.name}/w0.log)")
+            log = p.campaign_dir(a.name) / "w0.log"
+            detail = _clip_err(log.read_text(errors="replace")) if log.exists() else ""
+            print(f"campaign '{a.name}' produced no statistics (see .stitch/campaigns/{a.name}/w0.log)"
+                  + (f":\n{detail}" if detail else ""))
         return
     meta = start_campaign(p, a.name, secs=a.secs, jobs=jobs, only=a.only, fresh=a.fresh, detach=True)
     out(meta, f"campaign '{a.name}' started in the background ({workers}, container {meta['container']}).\n"
@@ -398,7 +410,10 @@ def cmd_probe(a):
     start_campaign(p, name, secs=a.secs, jobs=a.jobs, only=a.only, fresh=True, detach=False)
     s = merged_stats(p.campaign_dir(name))
     if not s:
-        die("probe produced no statistics (see .stitch/campaigns/probe/w0.log)")
+        log = p.campaign_dir(name) / "w0.log"
+        detail = _clip_err(log.read_text(errors="replace")) if log.exists() else ""
+        die("probe produced no statistics (see .stitch/campaigns/probe/w0.log)"
+            + (f":\n{detail}" if detail else ""))
     if JSON:
         reports.dump({k: v for k, v in s.items()} | {"report": health_report(s, 1000)})
         return
@@ -855,7 +870,7 @@ def cmd_minimize(a):
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
     except Exception:
-        die(f"minimize failed: {r.stderr[-2000:]}")
+        die(f"minimize failed: {_clip_err(r.stderr)}")
     if not res["crashes"]:
         # nothing to minimize: do not leave a .min.stp that crash ids would then run
         if dst != f and not existed:
@@ -879,7 +894,7 @@ def cmd_sample(a):
     info = build(p, harness_only=True, quiet=True)
     r = docker.run(p, info["image"], [".stitch/build/fuzzer", "sample", a.datatype, "-n", str(a.n), "--data", "harness/data", "--seed", str(a.seed)], capture=True)
     if r.returncode != 0:
-        die(r.stderr.strip()[-1000:])
+        die(_clip_err(r.stderr))
     vals = json.loads(r.stdout)
     if JSON:
         reports.dump(vals)
