@@ -136,9 +136,10 @@ def test(lang, secs):
 
     step("repro")
     with tempfile.TemporaryDirectory() as t:
-        run(p, "repro", c, "-o", f"{t}/r")
-        if "verified: same crash" not in Path(f"{t}/r/verified.txt").read_text():
-            raise Fail("repro not verified")
+        r = run(p, "repro", c, "-o", f"{t}/r")
+        ver = Path(f"{t}/r/verified.txt").read_text()
+        if "verified: same crash" not in ver:
+            raise Fail(f"repro not verified ({ver.strip()})\n{r.stderr[-2000:]}")
 
     step("report")
     out = p / ".stitch" / "standalone" / "lang-test-plain"
