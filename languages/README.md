@@ -46,6 +46,11 @@ languages/<lang>/
   standalone/       stand-in for the runtime in `stitch write` reproducers (if needed)
 ```
 
+Scripts in `bin/` and the runtime read `STITCH_HOME`, `STITCH_SRC`, `STITCH_DEPS`, `STITCH_PROJECT_DIR`
+and `STITCH_CONFIG` (the `stitch.toml` to read) and default to the container paths, so that host mode
+(`cli/stitch_fuzz/host.py`) can run them without Docker. `_stage` there mirrors the `COPY` and `RUN`
+steps of each Dockerfile: change both together.
+
 `stitch-build` (run in the project image, project at `/project`) writes:
 
 | File | Purpose |

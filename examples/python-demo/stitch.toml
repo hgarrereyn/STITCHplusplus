@@ -5,6 +5,9 @@ language = "python"
 [source]
 path = "lib"
 
+[host]   # building without Docker (`stitch --host`)
+build = "pip install /src"
+
 [python]
 include = ["kvlib"]
 

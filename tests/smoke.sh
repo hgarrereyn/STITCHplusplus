@@ -4,6 +4,7 @@
 # to find both planted bugs. Raise them on a busy machine.
 # The demo library has two planted bugs with known introducing commits:
 #   "allow 16 character keys" (off-by-one)  and  "debug level hook" (magic value, needs cmplog).
+# STITCH_BACKEND=host: without Docker; the Docker reproducers (repro, report) are then written, not run.
 set -eu
 cd "$(dirname "$0")/.."
 STITCH="$PWD/bin/stitch"
@@ -37,7 +38,7 @@ done
 C1=$(python3 -c 'import json; b=json.load(open("/tmp/stitch-smoke-crashes.json"))["buckets"]; print([x["id"] for x in b if x["frames"][0].endswith(":47:40")][0])')
 C2=$(python3 -c 'import json; b=json.load(open("/tmp/stitch-smoke-crashes.json"))["buckets"]; print([x["id"] for x in b if ":51:" in x["frames"][0]][0])')
 $STITCH -C $P repro smoke:$C1 -o /tmp/stitch-smoke-repro > /tmp/stitch-smoke-repro.log 2>&1 || fail repro
-grep -q "verified: same crash" /tmp/stitch-smoke-repro/verified.txt || fail "repro not verified"
+[ "${STITCH_BACKEND:-}" = host ] || grep -q "verified: same crash" /tmp/stitch-smoke-repro/verified.txt || fail "repro not verified"
 SA="$PWD/$P/.stitch/standalone/smoke"   # absolute: -C resolves relative paths inside the project
 $STITCH -C $P --json write smoke:$C1 -o "$SA" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["check"]["status"] == "same", d' || fail "write"
 $STITCH -C $P try "$SA/repro.cpp" >/dev/null || fail "try generated"
@@ -46,7 +47,7 @@ set +e; $STITCH -C $P try "$SA/nocrash.c" >/dev/null; rc=$?; set -e
 [ $rc = 1 ] || fail "try must reject a program that does not crash (rc=$rc)"
 # the issue-sized reproducer (Dockerfile + file + run.sh), rebuilt from scratch: same crash
 rm -rf /tmp/stitch-smoke-report
-$STITCH -C $P --json report "$SA/repro.cpp" -o /tmp/stitch-smoke-report | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["check"]["status"] == "same", d' || fail report
+$STITCH -C $P --json report "$SA/repro.cpp" -o /tmp/stitch-smoke-report | python3 -c 'import json,os,sys; d=json.load(sys.stdin); assert os.environ.get("STITCH_BACKEND") == "host" or d["check"]["status"] == "same", d' || fail report
 # a program with a Val parameter (append_all) replays from its recorded choices
 python3 - "$STITCH" "$P" "$PWD/$P/.stitch/standalone/smoke-val" <<'EOF' || fail "write (Val program)"
 import json, pathlib, subprocess, sys

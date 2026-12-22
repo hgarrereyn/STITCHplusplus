@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+PROJECT = os.environ.get("STITCH_PROJECT_DIR", "/project")
 app = Path(sys.argv[1])
 args = sys.argv[2:]
 i = args.index("--coverage")
@@ -17,7 +18,7 @@ args = args[:i] + args[i + 2:]
 out.mkdir(parents=True, exist_ok=True)
 mod = app / "mod"
 env = dict(os.environ)
-env.setdefault("GOCACHE", "/project/.stitch/gocache")
+env.setdefault("GOCACHE", PROJECT + "/.stitch/gocache")
 pkgs = [p for p in os.environ.get("STITCH_GO_COVERPKG", "").split(",") if p] + ["stitchharness/..."]
 race = ["-race"] if os.environ.get("STITCH_GO_RACE") else []
 binary = out / "covbin"
@@ -52,7 +53,7 @@ def local(path):
     if d:
         p = f"{d}/{name}"
         # the harness module is a snapshot of /project/harness
-        return p.replace(str(mod), "/project/harness")
+        return p.replace(str(mod), PROJECT + "/harness")
     return "/" + path
 
 

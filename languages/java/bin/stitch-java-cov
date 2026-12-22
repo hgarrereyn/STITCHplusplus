@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+STITCH = os.environ.get("STITCH_HOME", "/stitch")
+SRC = os.environ.get("STITCH_SRC", "/src")
 app = sys.argv[1]
 args = sys.argv[2:]
 i = args.index("--coverage")
@@ -25,7 +27,7 @@ inc = [p for p in os.environ.get("STITCH_JAVA_INCLUDE", "").split(",") if p]
 harness = [p for p in os.environ.get("STITCH_JAVA_HARNESS", "").split(",") if p]
 includes = ":".join([p + ".*" for p in inc] + [c + "*" for c in harness]) or "*"
 exec_file = out / "jacoco.exec"
-agent = f"-javaagent:/stitch/java/jacocoagent.jar=destfile={exec_file},includes={includes}"
+agent = f"-javaagent:{STITCH}/java/jacocoagent.jar=destfile={exec_file},includes={includes}"
 cmd = ["java", *shlex.split(os.environ.get("STITCH_JVM", "")), agent, "-cp", cp, "stitch.rt.Main", "--app", app, *args]
 r = subprocess.run(cmd)
 
@@ -35,9 +37,9 @@ for e in cp.split(":"):
     classfiles += glob.glob(e[:-1] + "*.jar") if e.endswith("/*") else [e]
 roots = [s for s in os.environ.get("STITCH_JAVA_SOURCES", "").split(",") if s]
 if not roots:
-    roots = [str(p) for p in Path("/src").glob("**/src/main/java")] if Path("/src").is_dir() else []
-roots.append("/project/harness")
-cli = ["java", "-jar", "/stitch/java/jacococli.jar", "report", str(exec_file), "--xml", str(out / "jacoco.xml"),
+    roots = [str(p) for p in Path(SRC).glob("**/src/main/java")] if Path(SRC).is_dir() else []
+roots.append(os.environ.get("STITCH_PROJECT_DIR", "/project") + "/harness")
+cli = ["java", "-jar", f"{STITCH}/java/jacococli.jar", "report", str(exec_file), "--xml", str(out / "jacoco.xml"),
        "--html", str(out / "html"), "--quiet"]
 
 

@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import docker, reports
+from . import docker, host, reports
 from .project import STITCH_HOME
 from .source import Source
 
@@ -91,6 +91,8 @@ def make_repro(p, crash: Path, bucket, outdir: Path = None, run=True) -> Path:
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)
+    if not p.dockerfile.exists():
+        raise docker.DockerError(f"{p.rel(p.dockerfile)} not found: reproducers build the library with Docker, on any machine")
     # toolchain (no engine)
     from .docker import language_context
     shutil.copytree(language_context(p.language), d / "stitch",
@@ -156,7 +158,10 @@ def make_repro(p, crash: Path, bucket, outdir: Path = None, run=True) -> Path:
     attach_standalone(p, d)
     (d / "README.md").write_text(render_readme(p.name, rid, rep, output, sj, d / "project" / "harness", p.language,
                                                toolchain=toolchain, version=__version__))
-    if run:
+    if run and host.enabled():
+        print("[stitch] not verified: the reproducer needs Docker, and this is host mode. Run run.sh on a machine with Docker",
+              file=sys.stderr, flush=True)
+    elif run:
         print(f"[stitch] verifying the reproducer from scratch ({d}/run.sh)...", file=sys.stderr, flush=True)
         r = subprocess.run([str(sh)], capture_output=True, text=True, errors="replace", timeout=3600)
         vrep = reports.parse_report(r.stderr, r.returncode)

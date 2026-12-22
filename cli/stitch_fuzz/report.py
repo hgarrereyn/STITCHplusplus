@@ -24,7 +24,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import docker, reports
+from . import docker, host, reports
 from .source import Source
 
 # languages whose `stitch write` shim is a file that can ship next to the reproducer; elsewhere the
@@ -167,6 +167,10 @@ def _toml(v):
 # the Dockerfile
 # =============================================================================================
 def _created(image):
+    if host.owns(image):
+        return host.created(image)
+    if host.enabled():
+        return None
     r = docker._run(["docker", "image", "inspect", image, "--format", "{{.Created}}"], capture_output=True)
     try:
         s = re.sub(r"\.\d+", "", r.stdout.strip()).replace("Z", "+00:00")
@@ -200,6 +204,8 @@ def project_body(p) -> list:
     the CLI passes (stitch.toml [docker] build_args) as defaults."""
     args = {k: str(v) for k, v in (p.cfg["docker"].get("build_args") or {}).items()}
     out = []
+    if not p.dockerfile.exists():
+        raise ReportError(f"{p.rel(p.dockerfile)} not found: reproducers build the library with Docker, on any machine")
     for line in p.dockerfile.read_text().splitlines():
         if _ARG_BASE.match(line) or line.startswith("# syntax="):
             continue
@@ -355,7 +361,10 @@ def make_report(p, ref, outdir: Path = None, run=True, timeout=600) -> dict:
     # toolchain image: the published one, pinned by digest
     base_ref = docker.published_toolchain(p.language)
     published = bool(base_ref and "@sha256:" in base_ref)
-    if not published:  # this version is not released: the Dockerfile builds only here
+    if host.enabled():  # cannot be checked without Docker
+        published = None
+        base_ref = base_ref or f"stitch/{p.language}-toolchain:{docker.toolchain_hash(p.language)}"
+    elif not published:  # this version is not released: the Dockerfile builds only here
         local = docker.ensure_toolchain(p.language)
         base_ref = base_ref or local
         if base_ref != local:
@@ -374,7 +383,7 @@ def make_report(p, ref, outdir: Path = None, run=True, timeout=600) -> dict:
     res = {"ok": True, "dir": str(d), "file": fname, "plain": not shim, "published_toolchain": published,
            "pinned_to": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": source["what"]}
     output = ""
-    if run:
+    if run and not host.enabled():
         print(f"[stitch] building and running {d}/Dockerfile from scratch...", file=sys.stderr, flush=True)
         b = subprocess.run(["docker", "build", "-q", "-t", tag, str(d)] + (["--platform", plat] if plat else []),
                            capture_output=True, text=True, errors="replace")
@@ -430,7 +439,9 @@ def issue(p, title, d: Path, fname, rec, source, output, res, published) -> str:
     for n in extra:
         r += ["", f"`{n}`:", "", "```" + FENCE.get(p.language, ""), (d / n).read_text().rstrip(), "```"]
     r += ["", "</details>", "", f"*Found with [STITCH++]({REPO}) (API fuzzing).*", ""]
-    if not published:
+    if published is None:
+        r.insert(0, "<!-- note: written without Docker (host mode): run run.sh once before sending this -->")
+    elif not published:
         r.insert(0, f"<!-- note: the toolchain image is not published for stitch-fuzz {_version()}: "
                     "this Dockerfile builds only on the machine that wrote it -->")
     return "\n".join(r)

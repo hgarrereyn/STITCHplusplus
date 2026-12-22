@@ -8,7 +8,7 @@ description: Fuzz the API of a C, C++, Objective-C, Python, JavaScript, Java, Go
 STITCH++ fuzzes a library through its API. You write **stubs**: small typed functions that each
 make one API call. The fuzzer chains stubs into **programs**, passes objects from one call to the
 next, generates the arguments, and reports crashes, undeclared exceptions and failed checks.
-Everything builds and runs in Docker.
+Everything builds and runs in Docker, or directly on a machine that is itself a sandbox (host mode).
 
 **Start by reading [reference/overview.md](reference/overview.md)**: the concepts, setup, and the
 workflow checklist to follow. Then read your language's file before writing stubs.
@@ -24,6 +24,7 @@ The guide:
 | [reproducers.md](reference/reproducers.md) | turning a crash into a short standalone file; frozen reproducers for maintainers (`stitch report`) |
 | [coverage.md](reference/coverage.md) | reading `stitch cov` and closing coverage gaps |
 | [stitch-toml.md](reference/stitch-toml.md) | every key of `stitch.toml`; the pinned STITCH++ version (`stitch_version`) |
+| [host.md](reference/host.md) | Docker is not available: running directly in a sandbox (`stitch --host`) |
 | [cli.md](reference/cli.md) | looking up a command or a file under `.stitch/` |
 
 Languages (project setup, `Dockerfile`, `stitch.toml`, harness syntax, reproducers):

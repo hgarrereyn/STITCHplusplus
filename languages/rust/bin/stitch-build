@@ -20,6 +20,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+STITCH = os.environ.get("STITCH_HOME", "/stitch")
+
 # endpoint! { [comments] [#[attrs]] [pub] fn NAME
 STUB_RE = re.compile(r"endpoint!\s*\{(?:\s*(?://[^\n]*|#\[[^\]]*\]))*\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)")
 DECODER_RE = re.compile(r"decoder!\s*\(\s*\w+\s*,\s*fn\s+(\w+)")
@@ -53,13 +55,14 @@ def host():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default="/project")
+    ap.add_argument("--project", default=os.environ.get("STITCH_PROJECT_DIR", "/project"))
     ap.add_argument("--out", default=None)
     ap.add_argument("--target", default="all")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     proj = Path(a.project).resolve()
-    cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
+    conf = Path(os.environ.get("STITCH_CONFIG") or proj / "stitch.toml")  # host mode: a copy with host paths
+    cfg = tomllib.loads(conf.read_text()) if conf.exists() else {}
     rs = cfg.get("rust", {})
     out = Path(a.out) if a.out else proj / ".stitch" / "build"
     if not out.is_absolute():
@@ -106,7 +109,7 @@ name = "worker"
 path = "src/bin/worker.rs"
 
 [dependencies]
-stitch = {{ path = "/stitch/rust/stitch" }}
+stitch = {{ path = "{STITCH}/rust/stitch" }}
 {deps}
 [profile.release]
 debug = "limited"
@@ -124,7 +127,7 @@ codegen-units = 1  # SanitizerCoverage + several codegen units can leave hidden 
     san = rs.get("sanitizers", cfg.get("build", {}).get("sanitizers", ["address"]))
     # every crate emits its own generic instantiations: crates are instrumented differently
     rustflags = " ".join(["-Zshare-generics=n"] + (["-Zsanitizer=address"] if "address" in san else []))
-    env = dict(os.environ, CARGO_HOME=str(proj / ".stitch" / "cargo"), RUSTC_WRAPPER="/stitch/bin/stitch-rustc",
+    env = dict(os.environ, CARGO_HOME=str(proj / ".stitch" / "cargo"), RUSTC_WRAPPER=f"{STITCH}/bin/stitch-rustc",
                STITCH_SANCOV="1", RUSTFLAGS=rustflags, CARGO_TARGET_DIR=str(proj / ".stitch" / "cargo-target" / "fuzz"))
     r = subprocess.run(["cargo", "build", "--release", "--target", triple, "--bin", "worker"], cwd=crate, env=env,
                        capture_output=True, text=True)
@@ -140,11 +143,11 @@ codegen-units = 1  # SanitizerCoverage + several codegen units can leave hidden 
     # in-process (default): the worker binary loads the engine library and runs it in its own
     # process (fork server, shared memory). STITCH_RUST_PIPE=1: the pipe protocol instead.
     (out / "fuzzer").write_text("\n".join(head + [
-        'if [ -n "$STITCH_RUST_PIPE" ] || [ ! -f /stitch/lib/libstitch_engine.so ]; then',
-        '  export STITCH_WORKER="\'$HERE/app/worker\' worker"', '  exec /stitch/bin/stitch-engine "$@"', 'fi',
+        f'if [ -n "$STITCH_RUST_PIPE" ] || [ ! -f {STITCH}/lib/libstitch_engine.so ]; then',
+        '  export STITCH_WORKER="\'$HERE/app/worker\' worker"', f'  exec {STITCH}/bin/stitch-engine "$@"', 'fi',
         'export STITCH_NATIVE_ENGINE=1', 'exec "$HERE/app/worker" "$@"', ""]))
     (out / "repro").write_text("\n".join(head + [
-        'case " $* " in *" --coverage "*) exec /stitch/bin/stitch-rust-cov "$HERE/app" "$@";; esac',
+        f'case " $* " in *" --coverage "*) exec {STITCH}/bin/stitch-rust-cov "$HERE/app" "$@";; esac',
         'exec "$HERE/app/worker" "$@"', ""]))
     for f in ("fuzzer", "repro"):
         (out / f).chmod(0o755)

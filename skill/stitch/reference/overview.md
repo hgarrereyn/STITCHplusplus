@@ -4,7 +4,7 @@ STITCH++ fuzzes a library through its API, in C/C++, Objective-C, Python, JavaSc
 Rust, Ruby or Swift. You write **stubs**: small typed functions that each make one API call. The
 fuzzer chains stubs into **programs**, passes objects from one call to the next, generates the
 arguments, and reports crashes, undeclared exceptions and failed checks. Everything builds and runs
-in Docker.
+in Docker, or without it on a machine that is already a sandbox ([host.md](host.md)).
 
 This file is the entry point. The other files of the guide are listed at the end; read your
 language's file before writing stubs.
@@ -49,7 +49,8 @@ consumer needs.
 
 ## Setup
 
-Requires Docker with buildx and Python 3.9 or newer.
+Requires Docker with buildx and Python 3.9 or newer. In a sandbox without Docker, use host mode
+(`STITCH_BACKEND=host`): [host.md](host.md).
 
 ```sh
 pip install stitch-fuzz
@@ -159,6 +160,7 @@ Topics:
   reproducers for maintainers
 - [coverage.md](coverage.md): coverage reports and what to do with them
 - [stitch-toml.md](stitch-toml.md): every key of `stitch.toml`; the pinned STITCH++ version
+- [host.md](host.md): running without Docker, in a sandbox
 - [cli.md](cli.md): every command
 
 Languages (project setup, harness syntax, reproducers):

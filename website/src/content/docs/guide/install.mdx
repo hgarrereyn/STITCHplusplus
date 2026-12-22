@@ -20,6 +20,18 @@ stitch setup --lang all
 `stitch setup` checks that Docker works, then pulls the prebuilt image for your version of
 `stitch-fuzz`. If there is none, it builds the image locally.
 
+## Without Docker
+
+On a machine that is already a sandbox (a cloud agent, a CI runner, a VM), `stitch` can run without Docker:
+
+```sh
+export STITCH_BACKEND=host      # or: stitch --host ...
+stitch setup --lang python      # checks the tools on this machine
+```
+
+The library and the fuzzed programs then run as your user, with no isolation of their own.
+[Host mode](/agents/host.md/) describes the tools it needs and the `[host]` section of `stitch.toml`.
+
 ## Versions
 
 Each project pins the STITCH++ release it is written for, in `stitch.toml`:

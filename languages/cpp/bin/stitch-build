@@ -26,7 +26,7 @@ def sh(cmd, **kw):
 
 
 def flags(no_cov=False):
-    r = sh(["/stitch/bin/stitch-flags"] + (["--no-cov"] if no_cov else []))
+    r = sh([str(STITCH / "bin" / "stitch-flags")] + (["--no-cov"] if no_cov else []))
     return r.stdout.split()
 
 
@@ -126,14 +126,15 @@ def compile_one(src: Path, obj: Path, cmd, key):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default="/project")
+    ap.add_argument("--project", default=os.environ.get("STITCH_PROJECT_DIR", "/project"))
     ap.add_argument("--out", default=None, help="output dir (default .stitch/build)")
     ap.add_argument("--target", default="all", choices=["all", "fuzzer", "repro"])
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     proj = Path(a.project)
     os.chdir(proj)
-    cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
+    conf = Path(os.environ.get("STITCH_CONFIG") or proj / "stitch.toml")  # host mode: a copy with host paths
+    cfg = tomllib.loads(conf.read_text()) if conf.exists() else {}
     b = cfg.get("build", {})
     san = b.get("sanitizers")
     if san is not None:

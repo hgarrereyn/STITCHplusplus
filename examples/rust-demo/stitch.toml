@@ -5,5 +5,8 @@ language = "rust"
 [source]
 path = "lib"
 
+[host]   # building without Docker (`stitch --host`)
+build = ""
+
 [rust.dependencies]
 kvrs = { path = "/src" }

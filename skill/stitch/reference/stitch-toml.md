@@ -120,6 +120,15 @@ The library under test. Set `git` or `path`.
 | `context_files` | `[]` | Files and folders of the project the Dockerfile `COPY`s (patches, scripts). Reproducers include them. |
 | `platform` | none | `--platform` for building and running, e.g. `"linux/amd64"` for a library that does not build on arm64. |
 
+## [host]
+
+For `stitch --host` (no Docker; `stitch guide host`). Unused otherwise.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `build` | none: required in host mode | Shell command that builds the library, run in `/src`: what the Dockerfile's `RUN` lines do. `""` when there is nothing to build. |
+| `env` | `{}` | Environment variables for the build and for running the harness: the Dockerfile's `ENV` lines. |
+
 ## [build]
 
 How the harness compiles. `cflags`, `ldflags`, `std` and `sources` apply to C/C++ and

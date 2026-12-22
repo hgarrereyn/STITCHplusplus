@@ -5,6 +5,9 @@ language = "ruby"
 [source]
 path = "lib"
 
+[host]   # building without Docker (`stitch --host`)
+build = "gem build kvrb.gemspec && gem install --local ./kvrb-*.gem"
+
 [ruby]
 include = ["kvrb"]
 

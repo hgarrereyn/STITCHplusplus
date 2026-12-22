@@ -5,6 +5,9 @@ Images:
   stitch/<lang>:<hash>              language toolchain + runtime + engine (languages/<lang>/Dockerfile)
   stitch/<lang>-toolchain:<hash>    toolchain + runtime only (used by reproducers)
   stitch-<project>:<srcid>          the project's Dockerfile on top of the language image, one per revision
+
+In host mode (host.py) nothing runs in Docker: images, base tags and container names then start with
+"host:", and the functions here pass them on.
 """
 import hashlib
 import json
@@ -16,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import host
 from .project import STITCH_HOME
 
 
@@ -25,17 +29,33 @@ class DockerError(Exception):
 
 def _run(cmd, **kw):
     kw.setdefault("errors", "replace")  # program output may be any bytes
-    return subprocess.run(cmd, text=True, **kw)
+    try:
+        return subprocess.run(cmd, text=True, **kw)
+    except FileNotFoundError as e:
+        if e.filename != "docker":
+            raise
+        return subprocess.CompletedProcess(cmd, 127, "", "the docker command is not installed")
 
 
 def check_docker():
+    if host.enabled():
+        return host.check()
     r = _run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True)
     if r.returncode != 0:
-        raise DockerError("docker is not available: " + (r.stderr.strip() or r.stdout.strip())[-300:])
+        raise DockerError("docker is not available: " + (r.stderr.strip() or r.stdout.strip())[-300:]
+                          + "\n(inside a sandbox that has no Docker, `stitch --host ...` or STITCH_BACKEND=host runs"
+                            " everything directly on this machine: `stitch guide host`)")
 
 
 def image_exists(tag) -> bool:
+    if host.owns(tag):
+        return host.image_exists(tag)
     return _run(["docker", "image", "inspect", tag], capture_output=True).returncode == 0
+
+
+def image_usable(tag) -> bool:
+    """The image exists and belongs to the selected backend (Docker or host mode)."""
+    return bool(tag) and host.owns(tag) == host.enabled() and image_exists(tag)
 
 
 LANGUAGES = ("cpp", "python", "javascript", "java", "go", "rust", "ruby", "swift", "objc")
@@ -177,12 +197,16 @@ def _variant(tag, sanitizers):
 
 def base_tag(lang="cpp", sanitizers=("address",)) -> str:
     """Tag ensure_base() would return (without building)."""
+    if host.enabled():
+        return host.base_tag(lang, sanitizers)
     return _variant(f"stitch/{lang}:{base_hash(lang)}", sanitizers)
 
 
 def ensure_base(lang="cpp", sanitizers=("address",), rebuild=False) -> str:
     """Language image with the engine (built or pulled if missing)."""
     _check_lang(lang)
+    if host.enabled():
+        return host.ensure_base(lang, sanitizers, rebuild=rebuild)
     h = base_hash(lang)
     tag = f"stitch/{lang}:{h}"
     if not rebuild and not image_exists(tag) and registry():
@@ -207,6 +231,8 @@ def ensure_base(lang="cpp", sanitizers=("address",), rebuild=False) -> str:
 
 def ensure_cov_base(lang="cpp", rebuild=False) -> str:
     """Image for `stitch cov`. C/C++: compiler wrappers switch to source-based coverage."""
+    if host.enabled():
+        return host.ensure_base(lang, (), rebuild=rebuild, cov=True)
     base = ensure_base(lang, rebuild=rebuild)
     tag = f"{base}-cov"
     if rebuild or not image_exists(tag):
@@ -235,6 +261,8 @@ def published_toolchain(lang) -> str:
     reproducer gets these exact bytes even if the tag were ever pushed again."""
     if not registry():
         return None
+    if host.enabled():  # cannot ask Docker whether it is published, or for its digest
+        return f"{registry()}/stitch-{lang}-toolchain:{toolchain_hash(lang)}"
     ref = f"{registry()}/stitch-{lang}-toolchain:{toolchain_hash(lang)}"
     local = f"stitch/{lang}-toolchain:{toolchain_hash(lang)}"
     if not image_exists(local):
@@ -257,6 +285,8 @@ def ensure_dockerignore(project):
 
 
 def build_project_image(project, base_tag, src_dir: Path, ident: str, no_cache=False, quiet=False, variant="") -> str:
+    if host.owns(base_tag):
+        return host.build_image(project, base_tag, src_dir, ident, no_cache=no_cache, quiet=quiet, variant=variant)
     tag = f"stitch-{project.name}:{ident}" + (f"-{variant}" if variant else "")
     ensure_dockerignore(project)
     if not project.dockerfile.exists():
@@ -307,6 +337,11 @@ def build_errors(r, limit=3000) -> str:
 
 
 def run(project, image, cmd, *, capture=False, check=False, timeout=None, **kw):
+    if host.owns(image):
+        r = host.run(project, image, cmd, capture=capture, timeout=timeout, **kw)
+        if check and r.returncode != 0:
+            raise DockerError(f"command failed: {' '.join(cmd)}\n{(r.stderr or '')[-3000:] if capture else ''}")
+        return r
     args = run_args(project, image, **kw) + list(cmd)
     r = _run(args, capture_output=capture, timeout=timeout)
     if check and r.returncode != 0:
@@ -314,7 +349,15 @@ def run(project, image, cmd, *, capture=False, check=False, timeout=None, **kw):
     return r
 
 
+def container_name(project, campaign):
+    if host.enabled():
+        return host.container_name(project.campaign_dir(campaign))
+    return f"stitch-{project.name}-{campaign}"
+
+
 def container_state(name):
+    if host.owns(name):
+        return host.container_state(name)
     r = _run(["docker", "inspect", name, "--format", "{{json .State}}"], capture_output=True)
     if r.returncode != 0:
         return None
@@ -322,8 +365,12 @@ def container_state(name):
 
 
 def stop(name):
+    if host.owns(name):
+        return host.stop(name)
     _run(["docker", "stop", "-t", "5", name], capture_output=True)
 
 
 def remove(name):
+    if host.owns(name):
+        return host.remove(name)
     _run(["docker", "rm", "-f", name], capture_output=True)

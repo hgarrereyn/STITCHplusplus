@@ -766,7 +766,7 @@ fn frames(bt: &str, loc: Option<&str>) -> Vec<(String, String)> {
             i += 1;
         }
         let f = strip_hash(func.trim());
-        let runtime = at.starts_with("/stitch/rust/") || f.starts_with("stitch::");
+        let runtime = at.contains("/stitch/rust/") || f.starts_with("stitch::");
         if runtime && !out.is_empty() {
             break; // back in the runtime that called the stub
         }

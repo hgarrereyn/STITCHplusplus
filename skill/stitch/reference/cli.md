@@ -4,13 +4,16 @@ Every command works the same way for every language. Run a command from inside a
 directory below its `stitch.toml`), or pass `-C <dir>`. Add `--json` for machine-readable output.
 `stitch <command> --help` lists every flag.
 
+Everything runs in Docker. `--host` (or `STITCH_BACKEND=host`) runs it directly on this machine instead,
+for a machine that is itself a sandbox: `stitch guide host`.
+
 ## Setup
 
 | Command | What it does |
 |---|---|
 | `stitch setup [--lang L ...]` | Check Docker and get the language images (`cpp` by default; `python`, `javascript`, `java`, `go`, `rust`, `ruby`, `swift`, `objc`, or `all`). Pulls prebuilt images when they exist, and otherwise builds them. |
 | `stitch skill [DIR] [--user]` | Install the agent skill into `./.claude/skills` (or `DIR`, or `~/.claude/skills`). |
-| `stitch guide [TOPIC]` | Print the agent guide: `overview.md` by default, or another of its files (`stubs`, `probe`, `triage`, `reproducers`, `coverage`, `stitch-toml` (every key of `stitch.toml`), `cli`, or a language: `cpp`, `python`, ...). |
+| `stitch guide [TOPIC]` | Print the agent guide: `overview.md` by default, or another of its files (`stubs`, `probe`, `triage`, `reproducers`, `coverage`, `stitch-toml` (every key of `stitch.toml`), `cli`, `host`, or a language: `cpp`, `python`, ...). |
 | `stitch changelog [--since V] [--all]` | What changed in each release. In a project: the releases after its pinned `stitch_version`. |
 | `stitch upgrade` | Pin the project (`stitch.toml` `stitch_version`) to the installed release, after showing what changed. |
 

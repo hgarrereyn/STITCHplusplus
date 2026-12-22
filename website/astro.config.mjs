@@ -97,7 +97,7 @@ export default defineConfig({
           items: [
             // The agent guide (skill/stitch/reference/), rendered by scripts/sync-reference.mjs.
             // Each page links to its raw Markdown at /agents/<name>.raw.md.
-            ...["overview", "stubs", "probe", "triage", "reproducers", "coverage", "stitch-toml", "cli"].map((name) => ({
+            ...["overview", "stubs", "probe", "triage", "reproducers", "coverage", "stitch-toml", "cli", "host"].map((name) => ({
               label: `${name}.md`,
               slug: `agents/${name}.md`,
             })),

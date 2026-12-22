@@ -16,7 +16,7 @@ out = Path(args[i + 1]).resolve()
 args = args[:i] + args[i + 2:]
 out.mkdir(parents=True, exist_ok=True)
 crate = app / "crate"
-proj = Path("/project")
+proj = Path(os.environ.get("STITCH_PROJECT_DIR", "/project"))
 vv = subprocess.run(["rustc", "-vV"], capture_output=True, text=True).stdout
 triple = re.search(r"host: (\S+)", vv).group(1)
 sysroot = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True).stdout.strip()
@@ -50,7 +50,7 @@ if names:
     if len(dem) == len(names):
         m = {n: re.sub(r"::h[0-9a-f]{16}$", "", d) for n, d in zip(names, dem)}
         text = re.sub(r"^(FN(?:DA)?:[\d]+,)(\S+)$", lambda x: x.group(1) + m.get(x.group(2), x.group(2)), text, flags=re.M)
-text = text.replace(str(crate / "src") + "/", "/project/harness/")
+text = text.replace(str(crate / "src") + "/", f"{proj}/harness/")
 (out / "lcov.info").write_text(text)
 for p in raw.glob("*"):
     p.unlink()

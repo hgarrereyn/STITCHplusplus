@@ -75,7 +75,9 @@ pip install stitch-fuzz
 stitch setup --lang python
 ```
 
-Requires Docker. The library, the harness and the fuzzer run in containers.
+Requires Docker. The library, the harness and the fuzzer run in containers. In a sandbox without
+Docker, `stitch --host` runs them directly on the machine, with no isolation of its own
+([host mode](https://stitch.c.mov/agents/host.md/)).
 
 A project pins the STITCH++ release it is written for in its `stitch.toml`
 (`stitch_version = "0.2.0"`); install that version to work on it. What changed between releases,
