@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Test sanitizer combinations (ASan+UBSan, UBSan-only, none) and runtime UBSan edge cases.
+"""Test every supported sanitizer combination, and runtime UBSan edge cases.
 
     tests/sanitizers.py              every compiled language with sanitizer configs (cpp, objc, rust)
     tests/sanitizers.py cpp          C/C++ sanitizer matrix + runtime UBSan unit test + diagnostics
+    tests/sanitizers.py cpp --only memory,undefined    one combination ("none": no sanitizer)
     tests/sanitizers.py objc         Objective-C sanitizer matrix
     tests/sanitizers.py rust         Rust without ASan
 
@@ -24,16 +25,23 @@ STITCH = str(ROOT / "bin" / "stitch")
 sys.path.insert(0, str(ROOT / "cli"))
 from stitch_fuzz import cli as stitch_cli  # noqa: E402
 from stitch_fuzz import docker as stitch_docker  # noqa: E402
+from stitch_fuzz import reports as stitch_reports  # noqa: E402
+from stitch_fuzz import sanitizers as stitch_sanitizers  # noqa: E402
 
 # language -> list of sanitizer lists to verify (beyond default ["address"])
 MATRIX = {
     "cpp": [
         ["address", "undefined"],
         ["undefined"],
+        ["address", "integer"],
+        ["memory", "undefined"],
+        ["thread"],
         [],
     ],
     "objc": [
         ["address", "undefined"],
+        ["undefined"],
+        ["thread"],
         [],
     ],
     "rust": [
@@ -147,6 +155,69 @@ int main() {
 """
 
 
+# One bug per sanitizer that only this sanitizer reports: (a plain program for `stitch try`, its kind)
+CPP_PLANTED = {
+    "undefined": (CPP_UB_REPRO, "ubsan: "),
+    "integer": ("""
+#include <stdio.h>
+int main(int argc, char**) {
+    unsigned a = (unsigned)argc, b = a - 2;  // wraps around
+    printf("%u\\n", b);
+    return 0;
+}
+""", "ubsan: unsigned integer overflow"),
+    "memory": ("""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string>
+int main() {
+    std::string s = std::to_string(12345) + "x";  // the C++ library is instrumented: no report
+    if (s.size() != 6) return 1;
+    int* p = (int*)malloc(4 * sizeof(int));
+    p[0] = 1;
+    if (p[2] > 7) printf("big\\n");
+    free(p);
+    return 0;
+}
+""", "use-of-uninitialized-value"),
+    "thread": ("""
+#include <thread>
+int counter;
+static void bump() { for (int i = 0; i < 1000; i++) counter++; }
+int main() {
+    std::thread a(bump), b(bump);
+    a.join();
+    b.join();
+    return 0;
+}
+""", "data race"),
+}
+
+# reports as the sanitizers print them -> (kind, frames)
+REPORTS = [
+    ("""==7==ERROR: UndefinedBehaviorSanitizer: SEGV on unknown address 0x000000000000 (pc 0x55 bp 0x7f sp 0x7f T7)
+==7==The signal is caused by a READ memory access.
+    #0 0x55d0 in kv_dump /src/kv.c:77:37
+    #1 0x55d1 in main /project/harness/stubs.cpp:35:18
+""", "SEGV", ["kv_dump kv.c:77:37"]),
+    ("""==7==WARNING: MemorySanitizer: use-of-uninitialized-value
+    #0 0x55d0 in kv_dump /src/kv.c:77:37
+
+  Uninitialized value was created by a heap deallocation
+    #0 0x55d2 in free (/project/.stitch/build/repro+0x1)
+""", "use-of-uninitialized-value", ["kv_dump kv.c:77:37"]),
+    ("""==================
+WARNING: ThreadSanitizer: data race (pid=9)
+  Write of size 4 at 0x7b0400000010 by thread T1:
+    #0 memcpy <null> (fuzzer+0xd3d3f) (BuildId: aa)
+    #1 bump(int, char) /src/kv.c:12:3 (fuzzer+0x12) (BuildId: aa)
+
+  Previous write of size 4 at 0x7b0400000010 by main thread:
+    #0 other /src/kv.c:99:3 (fuzzer+0x12) (BuildId: aa)
+""", "data race", ["bump kv.c:12:3"]),
+]
+
+
 class Fail(Exception):
     pass
 
@@ -234,6 +305,51 @@ def test_clip_err():
         raise Fail(f"_clip_err did not bound output length: {len(clipped)}")
 
 
+def test_reports():
+    """Reports of each sanitizer are recognized."""
+    for text, kind, frames in REPORTS:
+        rep = stitch_reports.parse_report(text, 134)
+        if (rep["kind"], rep["frames"]) != (kind, frames):
+            raise Fail(f"parse_report: expected {kind} {frames}, got {rep['kind']} {rep['frames']}")
+
+
+def test_config_errors():
+    """Sanitizers a language does not support are refused with a reason."""
+    cases = [("cpp", ["ubsan"], '"undefined"'), ("cpp", ["address", "thread"], "cannot be combined"),
+             ("cpp", ["leak"], "leaks are not checked"), ("cpp", ["undefned"], "did you mean"),
+             ("objc", ["memory"], "not supported for objc"), ("rust", ["undefined"], "not supported for rust")]
+    for lang, san, want in cases:
+        err = stitch_sanitizers.error(lang, stitch_sanitizers.normalize(san)) or ""
+        if want not in err:
+            raise Fail(f"{lang} {san}: expected an error with {want!r}, got {err!r}")
+    for lang in MATRIX:
+        for san in MATRIX[lang] + [["address"]]:
+            if stitch_sanitizers.error(lang, stitch_sanitizers.normalize(san)):
+                raise Fail(f"{lang} {san} refused")
+
+
+def test_reproducers(proj: Path, step):
+    """`stitch repro` and `stitch report` build the library with the project's sanitizers too."""
+    buckets = parse_json(run_stitch(proj, "crashes", "probe"))["buckets"]
+    # the null pointer in kv_load, if the probe hit it: a report of the sanitizer (a failed check looks
+    # the same in any build) that does not depend on what the heap holds, as the use after free does
+    buckets.sort(key=lambda b: (b["kind"].startswith("check failed"), not any("kv_load" in f for f in b["frames"])))
+    if not buckets:
+        raise Fail("the probe found none of the planted bugs")
+    bid = f"probe:{buckets[0]['id']}"
+    step(f"repro & report ({buckets[0]['kind']})")
+    out = proj / ".stitch" / "repro-test"
+    run_stitch(proj, "repro", bid, "-o", str(out))
+    verified = (out / "verified.txt").read_text()
+    if not verified.startswith("verified"):
+        raise Fail(f"repro {bid} not verified: {verified}")
+    sa = proj / ".stitch" / "standalone" / "report-test"
+    run_stitch(proj, "write", bid, "-o", str(sa))
+    d = parse_json(run_stitch(proj, "report", str(sa / "repro.cpp"), "-o", str(proj / ".stitch" / "report-test"), check=False))
+    if d.get("check", {}).get("status") != "same":
+        raise Fail(f"report {bid}: {d.get('check')} {d.get('output', '')[-1500:]}")
+
+
 def test_combo(lang: str, sanitizers: list[str], secs: int, check_diagnostics: bool):
     slug = "-".join(sanitizers) if sanitizers else "none"
     step = lambda s: print(f"  {lang} [{slug}]: {s}", flush=True)
@@ -274,17 +390,16 @@ def test_combo(lang: str, sanitizers: list[str], secs: int, check_diagnostics: b
                 if w.get("check", {}).get("status") != "same":
                     raise Fail(f"standalone write fidelity failed: {w}")
 
-                step("try planted UB/crash reproducer")
-                repro_src = proj / ".stitch" / "standalone" / "ub_repro.cpp"
-                repro_src.parent.mkdir(parents=True, exist_ok=True)
-                repro_src.write_text(CPP_UB_REPRO)
-                t = parse_json(run_stitch(proj, "try", str(repro_src)))
-                if t.get("status") != "crash":
-                    raise Fail(f"expected crash for kv_load(\"k=#!x\"), got: {t}")
-                if "undefined" in sanitizers:
-                    out = t.get("output", "")
-                    if "runtime error:" not in out and "UndefinedBehaviorSanitizer" not in out:
-                        raise Fail(f"expected UBSan report when 'undefined' enabled, got:\n{out[:1000]}")
+                step("try planted bugs")
+                src = proj / ".stitch" / "standalone" / "planted.cpp"
+                src.parent.mkdir(parents=True, exist_ok=True)
+                for code, kind in [CPP_PLANTED[s] for s in sanitizers if s in CPP_PLANTED] or [(CPP_UB_REPRO, "")]:
+                    src.write_text(code)
+                    r = parse_json(run_stitch(proj, "try", str(src), check=False))
+                    if r.get("status") != "crash" or not r["report"]["kind"].startswith(kind):
+                        raise Fail(f"planted bug: expected {kind or 'a crash'}, got: {r}")
+
+                test_reproducers(proj, step)
 
                 if check_diagnostics:
                     step("verify probe surfaces worker log on engine error")
@@ -305,19 +420,24 @@ def test_combo(lang: str, sanitizers: list[str], secs: int, check_diagnostics: b
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("langs", nargs="*", help=" ".join(MATRIX))
+    ap.add_argument("--only", help="one sanitizer combination, comma-separated")
     ap.add_argument("--secs", type=int, default=10, help="probe duration per sanitizer config")
     a = ap.parse_args()
     if set(a.langs) - set(MATRIX):
         ap.error(f"unknown language: {' '.join(set(a.langs) - set(MATRIX))}")
 
+    only = None if a.only is None else list(stitch_sanitizers.normalize(a.only))
+
     test_clip_err()
+    test_reports()
+    test_config_errors()
     failed = []
     for lang in a.langs or MATRIX:
         print(f"{lang} sanitizers:", flush=True)
         try:
             if lang == "cpp":
                 test_cpp_runtime_ubsan()
-            for i, san in enumerate(MATRIX[lang]):
+            for i, san in enumerate(MATRIX[lang] if only is None else [only]):
                 test_combo(lang, san, a.secs, check_diagnostics=(lang == "cpp" and i == 0))
             print(f"  {lang} sanitizers: passed", flush=True)
         except (Fail, subprocess.TimeoutExpired) as e:

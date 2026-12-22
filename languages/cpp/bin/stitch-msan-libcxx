@@ -1,0 +1,22 @@
+#!/bin/sh
+# Build libc++ with MemorySanitizer into /stitch/msan (run once, in the image of a project with
+# sanitizers = ["memory"]). MSan needs every write instrumented: with the system's libstdc++, each
+# std::string or stream it fills in would be reported as uninitialized. stitch-flags --cxx uses it.
+set -e
+[ -f /stitch/msan/lib/libc++.a ] && exit 0
+V="$(clang --version | sed -n 's/.*version \([0-9.]*\).*/\1/p' | head -1)"
+D="$(mktemp -d)"
+trap 'rm -rf "$D"' EXIT
+git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --sparse --branch "llvmorg-$V" https://github.com/llvm/llvm-project "$D/llvm"
+git -C "$D/llvm" sparse-checkout set runtimes libcxx libcxxabi cmake llvm/cmake llvm/utils/llvm-lit third-party
+# CC / CXX are the instrumenting wrappers here: name clang itself
+cmake -S "$D/llvm/runtimes" -B "$D/build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_C_COMPILER="$(command -v clang)" -DCMAKE_CXX_COMPILER="$(command -v clang++)" \
+  -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi" -DLLVM_USE_SANITIZER=MemoryWithOrigins \
+  -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+  -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXX_INCLUDE_TESTS=OFF \
+  -DLIBCXXABI_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/stitch/msan
+ninja -C "$D/build" install-cxx install-cxxabi
+# builds that name libstdc++ (-lstdc++) get the instrumented library: both in one program clash
+echo 'INPUT(-lc++)' > /stitch/msan/lib/libstdc++.so
+chmod -R a+rX /stitch/msan

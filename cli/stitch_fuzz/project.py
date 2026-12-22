@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from . import minitoml
+from . import minitoml, sanitizers
 
 _PKG = Path(__file__).resolve().parent
 # Installed package: language runtimes, Docker files, engine sources and the skill ship in
@@ -62,6 +62,9 @@ class Project:
         if src.get("path"):
             p = Path(src["path"]).expanduser()
             src["path"] = str((self.root / p).resolve() if not p.is_absolute() else p)
+        err = sanitizers.error(self.language, self.sanitizers)
+        if err:
+            raise ProjectError(err)
 
     @property
     def stitch_version(self):
@@ -92,7 +95,11 @@ class Project:
 
     @property
     def sanitizers(self):
-        return tuple(self.cfg["build"].get("sanitizers") or ())
+        """[build] sanitizers ([rust] sanitizers wins for Rust)."""
+        san = self.cfg["build"].get("sanitizers")
+        if self.language == "rust":
+            san = (self.cfg.get("rust") or {}).get("sanitizers", san)
+        return sanitizers.normalize(san)
 
     # paths -------------------------------------------------------------------------------
     @property

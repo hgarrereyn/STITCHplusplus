@@ -9,7 +9,7 @@ import re
 
 SKIP_PREFIX = (
     "__rust_try", "std::panicking", "std::panic::", "core::ops::function", "core::panicking", "core::ptr::", "<core::",
-    "<alloc::", "<std::", "alloc::", "__asan", "__interceptor", "___interceptor", "__sanitizer", "__ubsan", "stitch::", "stitch_", "std::", "__libc",
+    "<alloc::", "<std::", "alloc::", "__asan", "__interceptor", "___interceptor", "__sanitizer", "__ubsan", "__msan", "__tsan", "<null>", "stitch::", "stitch_", "std::", "__libc",
     "abort", "raise", "__pthread", "_start", "main", "__cxa", "__gxx", "operator new", "operator delete", "pthread_kill",
     "gsignal", "__GI_", "__assert", "malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "strlen",
     "strcpy", "strcmp", "strncmp", "memcmp",
@@ -247,6 +247,30 @@ def is_stack_overflow(kind: str, summary: str) -> bool:
     return any(k in kind for k in _OVERFLOW) or "Maximum call stack size exceeded" in summary
 
 
+# "==1==ERROR: AddressSanitizer: heap-use-after-free on ..." (also UBSan, MSan and TSan: SEGV, ABRT),
+# "==1==WARNING: MemorySanitizer: use-of-uninitialized-value", "WARNING: ThreadSanitizer: data race (pid=1)"
+SANITIZER_ERROR = re.compile(r"(?:ERROR|WARNING): (?:Address|UndefinedBehavior|Memory|Thread)Sanitizer: (.*)")
+
+
+def sanitizer_kind(m) -> str:
+    """The kind in a SANITIZER_ERROR match. ThreadSanitizer's are several words ("data race")."""
+    rest = m.group(1)
+    return rest.split(" (pid=", 1)[0] if " (pid=" in rest else (rest.split() or ["unknown"])[0]
+
+
+def _frame_tail(l, tsan):
+    """The part of a stack line from the function on: "#0 0x55 in func /path/file.c:12:3", or
+    ThreadSanitizer's "#0 func /path/file.c:12:3 (binary+0x12) (BuildId: ...)"."""
+    m = re.match(r"#\d+ 0x[0-9a-f]+ in (.+)", l)
+    if m or not tsan:
+        return m and m.group(1)
+    m = re.match(r"#\d+ (.+)", l)
+    if not m:
+        return None
+    tail = m.group(1).split(" (BuildId: ", 1)[0].split(" <null> (", 1)[0]  # <null>: no source position
+    return re.sub(r"( /.*) \([^()]*\+0x[0-9a-f]+\)$", r"\1", tail)
+
+
 def parse_report(output: str, exit_code: int, timed_out=False) -> dict:
     timed_out = timed_out or TIMEOUT_LINE in output
     kind, summary, frames, endpoint, node = "", "", [], None, None
@@ -309,13 +333,12 @@ def parse_report(output: str, exit_code: int, timed_out=False) -> dict:
             kind, summary = "memory leak", l
             in_stack = True
             continue
-        i = l.find("ERROR: AddressSanitizer: ")
-        if i >= 0:
-            rest = l[i + len("ERROR: AddressSanitizer: "):]
-            k = "SEGV" if rest.startswith("SEGV") else rest.split()[0]
+        m = SANITIZER_ERROR.search(l)
+        if m:
+            k = sanitizer_kind(m)
             # (the ABRT of a runtime that aborts after reporting an exception is not the bug)
             if not kind.startswith(("check failed", "uncaught")) and not (lang_exception and k == "ABRT"):
-                kind, summary = k, l[i:]
+                kind, summary = k, l[m.start():]
             in_stack = True
             continue
         if "runtime error: " in l and not kind:
@@ -329,9 +352,8 @@ def parse_report(output: str, exit_code: int, timed_out=False) -> dict:
             kind += " " + l.split()[0]
             continue
         if in_stack and not stack_done:
-            m = re.match(r"#\d+ 0x[0-9a-f]+ in (.+)", l)
-            if m:
-                tail = m.group(1)
+            tail = _frame_tail(l, "ThreadSanitizer: " in summary)
+            if tail:
                 p = tail.rfind(" /")
                 func, loc = (tail[:p], tail[p + 1:]) if p >= 0 else (tail, "")
                 em = re.search(r"Endpoint<&([\w:]+)", func)

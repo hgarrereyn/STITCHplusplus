@@ -25,8 +25,8 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, text=True, capture_output=True, **kw)
 
 
-def flags(no_cov=False):
-    r = sh(["/stitch/bin/stitch-flags"] + (["--no-cov"] if no_cov else []))
+def flags(no_cov=False, cxx=True):
+    r = sh(["/stitch/bin/stitch-flags"] + (["--no-cov"] if no_cov else []) + (["--cxx"] if cxx else []))
     return r.stdout.split()
 
 
@@ -163,13 +163,13 @@ def main():
     if not gen.exists() or gen.read_text() != txt:
         gen.write_text(txt)
 
-    instr = flags()
+    instr, instr_c = flags(), flags(cxx=False)
     nocov = flags(no_cov=True)
     inc = ["-I", str(RT / "include"), "-I", "harness"]
     jobs = []
     for s in srcs:
         is_c = s.suffix == ".c"
-        cmd = (["clang"] if is_c else ["clang++", f"-std={std}"]) + instr + inc + user_cflags
+        cmd = (["clang"] if is_c else ["clang++", f"-std={std}"]) + (instr_c if is_c else instr) + inc + user_cflags
         obj = objdir / (str(s).replace("/", "__") + ".o")
         jobs.append((s, obj, cmd, hashlib.sha1(" ".join(cmd).encode()).hexdigest()))
     rt_cmd = ["clang++", "-std=c++17"] + nocov + inc

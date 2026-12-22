@@ -79,6 +79,51 @@ extern "C" {
     pub fn stitch_set_plan(path: *const c_char);
 }
 
+/// Held by the engine's own threads. The engine is not instrumented, but in a harness built with
+/// ThreadSanitizer or MemorySanitizer the libc functions it calls (read, memcpy) are the sanitizer's:
+/// they see none of its allocations and would report its reused buffers as races or as
+/// uninitialized. (The main thread: stitch_enter_engine in the C++ runtime.)
+pub struct EngineThread;
+
+impl EngineThread {
+    pub fn enter() -> Self {
+        annotate(c"AnnotateIgnoreReadsBegin");
+        annotate(c"AnnotateIgnoreWritesBegin");
+        interceptor_checks(c"__msan_scoped_disable_interceptor_checks");
+        EngineThread
+    }
+}
+
+impl Drop for EngineThread {
+    // ThreadSanitizer stops the program when a thread ends with accesses still ignored
+    fn drop(&mut self) {
+        interceptor_checks(c"__msan_scoped_enable_interceptor_checks");
+        annotate(c"AnnotateIgnoreWritesEnd");
+        annotate(c"AnnotateIgnoreReadsEnd");
+    }
+}
+
+/// ThreadSanitizer's annotation functions take a source position. Absent without TSan.
+fn annotate(name: &CStr) {
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        if !f.is_null() {
+            let f: extern "C" fn(*const c_char, c_int) = std::mem::transmute(f);
+            f(c"engine".as_ptr(), 0);
+        }
+    }
+}
+
+fn interceptor_checks(name: &CStr) {
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        if !f.is_null() {
+            let f: extern "C" fn() = std::mem::transmute(f);
+            f();
+        }
+    }
+}
+
 pub fn manifest_json() -> String {
     unsafe { CStr::from_ptr(stitch_manifest()).to_string_lossy().into_owned() }
 }

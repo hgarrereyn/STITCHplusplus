@@ -24,7 +24,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import docker, reports
+from . import docker, reports, sanitizers
 from .source import Source
 
 # languages whose `stitch write` shim is a file that can ship next to the reproducer; elsewhere the
@@ -47,19 +47,29 @@ class ReportError(Exception):
 # =============================================================================================
 # per-language: how to build and run one plain file against the installed library
 # =============================================================================================
-def _san_flags(p):
-    san = ",".join(p.sanitizers) or "none"
+def _san_flags(p, is_c):
+    """The harness's sanitizer flags (stitch-flags), spelled out for the common sanitizers."""
+    san = set(p.sanitizers)
+    if san - {"address", "undefined"}:
+        return "$(stitch-flags --no-cov" + ("" if is_c else " --cxx") + ")"
     f = ["-g", "-O1", "-fno-omit-frame-pointer"]
-    if san != "none":
-        f.append(f"-fsanitize={san}")
-    if "undefined" in p.sanitizers:
+    if san:
+        f.append(f"-fsanitize={','.join(p.sanitizers)}")
+    else:
+        # the library has coverage hooks: this links clang's empty ones (a sanitizer brings its own)
+        f.append("-fsanitize-coverage=trace-pc-guard")
+    if "undefined" in san:
         f += ["-fno-sanitize=vptr,function", "-fno-sanitize-recover=undefined"]
-    return f
+    return _q(f)
 
 
-def _asan_env():
-    from .standalone import asan_options
-    return f"ASAN_OPTIONS={asan_options()}"
+def _run_opts(p):
+    """Extra `docker run` options, with a leading space."""
+    return "".join(" " + a for a in sanitizers.docker_run_args(p.sanitizers))
+
+
+def _san_env(p):
+    return sanitizers.run_env_str(p.sanitizers)
 
 
 def _q(args):
@@ -74,7 +84,7 @@ def recipe(p, fname: str) -> dict:
         cc = ["clang"] if is_c else ["clang++", f"-std={b.get('std', 'c++17')}"]
         objc = lang == "objc"
         arc = ["-fobjc-arc"] if objc and p.cfg.get("objc", {}).get("arc", True) else []
-        parts = [_q(cc + _san_flags(p)), "$(cat /stitch/objc/objc-flags)" if objc else "",
+        parts = [_q(cc), _san_flags(p, is_c), "$(cat /stitch/objc/objc-flags)" if objc else "",
                  _q(arc + list(b.get("cflags", []))), fname, _q(list(b.get("ldflags", []))),
                  "$(cat /stitch/objc/link-flags)" if objc else "",
                  " ".join(l for l in ([] if is_c else ["-lstdc++"]) + ["-lm", "-lpthread"] if l not in b.get("ldflags", [])),
@@ -82,7 +92,7 @@ def recipe(p, fname: str) -> dict:
         build = " ".join(x for x in parts if x)
         return {"files": {fname: f"/repro/{fname}"},
                 # Objective-C: an uncaught exception aborts (GNUstep), so ASan prints where it was thrown
-                "lines": ["WORKDIR /repro", f"RUN {build}", f"ENV {_asan_env()}" + (" CRASH_ON_ABORT=YES" if objc else ""),
+                "lines": ["WORKDIR /repro", f"RUN {build}", f"ENV {_san_env(p)}" + (" CRASH_ON_ABORT=YES" if objc else ""),
                           'CMD ["./repro"]'],
                 "run": "./repro"}
     if lang in ("python", "javascript", "ruby"):
@@ -107,7 +117,7 @@ def recipe(p, fname: str) -> dict:
         deps = rs.get("dependencies") or {}
         if not deps:
             raise ReportError("stitch.toml has no [rust] dependencies (how the harness depends on the library)")
-        san = rs.get("sanitizers", list(p.sanitizers))
+        san = p.sanitizers
         cargo = ["[package]", 'name = "repro"', 'version = "0.1.0"', 'edition = "2021"', "", "[dependencies]"]
         cargo += [f"{k} = {_toml(v)}" for k, v in deps.items()]
         cargo += ["", "[profile.release]", "debug = true",
@@ -119,7 +129,7 @@ def recipe(p, fname: str) -> dict:
                           "RUN if [ -f /src/Cargo.lock ]; then cp /src/Cargo.lock .; fi \\",
                           f'  && RUSTFLAGS="{flags}-Cforce-frame-pointers=yes" cargo build --release --target "$(rustc -vV | sed -n \'s/host: //p\')" \\',
                           "  && cp target/*/release/repro /usr/local/bin/repro",
-                          f"ENV RUST_BACKTRACE=1 {_asan_env()}", 'CMD ["repro"]'], "run": "cargo run --release"}
+                          f"ENV RUST_BACKTRACE=1 {_san_env(p)}", 'CMD ["repro"]'], "run": "cargo run --release"}
     if lang == "swift":
         sw = p.cfg.get("swift", {})
         deps, prods = sw.get("dependencies") or [], sw.get("products") or []
@@ -136,7 +146,7 @@ def recipe(p, fname: str) -> dict:
                           "RUN if [ -f /src/Package.resolved ]; then cp /src/Package.resolved .; fi \\",
                           f"  && swift build -c release{san}",
                           # traps (bounds, overflow, nil) reach ASan, which prints the stack; names demangled
-                          f"ENV {_asan_env()}:handle_sigtrap=1:handle_sigill=1 SWIFT_BACKTRACE=enable=no",
+                          f"ENV {_san_env(p)}:handle_sigtrap=1:handle_sigill=1 SWIFT_BACKTRACE=enable=no",
                           'CMD ["bash", "-c", "set -o pipefail; .build/release/repro 2>&1 | swift demangle --simplified"]'], "run": "swift build && .build/release/repro"}
     if lang == "java":
         jv = p.cfg.get("java", {})
@@ -221,12 +231,14 @@ def project_body(p) -> list:
 def dockerfile(p, title, base_ref, source, t: datetime, rec, fname) -> str:
     v = _version()
     L = [f"# {title}",
-         "#   docker build -t repro . && docker run --rm repro",
+         f"#   docker build -t repro . && docker run --rm{_run_opts(p)} repro",
          f"# Made with STITCH++ {v}. Frozen: every input below is pinned, and it needs only Docker.",
          "",
          f"# {WHAT.get(p.language, p.language)} and build tools: the STITCH++ {p.language} toolchain image (no fuzzer),",
          f"# {REPO}/blob/v{v}/languages/{p.language}/Dockerfile",
          f"FROM {base_ref} AS base"]
+    if sanitizers.image_lines(p.sanitizers):
+        L += ["# the sanitizers the library is built with"] + sanitizers.image_lines(p.sanitizers)
     L += pin_lines(t)
     L += ["", f"# the library source: {source['what']}"]
     if source.get("git"):
@@ -261,7 +273,7 @@ RUN_SH = """#!/bin/sh
 set -e
 cd "$(dirname "$0")"
 docker build{platform} -t {tag} .
-docker run --rm{platform} {tag}
+docker run --rm{security}{platform} {tag}
 """
 
 
@@ -368,7 +380,7 @@ def make_report(p, ref, outdir: Path = None, run=True, timeout=600) -> dict:
     (d / "Dockerfile").write_text(dockerfile(p, title, base_ref, source, t, rec, fname))
     tag = re.sub(r"[^a-z0-9_.-]", "-", f"repro-{p.name}-{rid}".lower())
     plat = p.cfg["docker"].get("platform")
-    (d / "run.sh").write_text(RUN_SH.format(title=title, tag=tag, platform=f" --platform {plat}" if plat else ""))
+    (d / "run.sh").write_text(RUN_SH.format(title=title, tag=tag, security=_run_opts(p), platform=f" --platform {plat}" if plat else ""))
     (d / "run.sh").chmod(0o755)
 
     res = {"ok": True, "dir": str(d), "file": fname, "plain": not shim, "published_toolchain": published,
@@ -382,7 +394,7 @@ def make_report(p, ref, outdir: Path = None, run=True, timeout=600) -> dict:
             res.update(ok=False, check={"status": "build_failed"}, output=b.stderr[-6000:])
         else:
             try:
-                r = subprocess.run(["docker", "run", "--rm", "--name", tag] + (["--platform", plat] if plat else []) + [tag],
+                r = subprocess.run(["docker", "run", "--rm", "--name", tag] + sanitizers.docker_run_args(p.sanitizers) + (["--platform", plat] if plat else []) + [tag],
                                    capture_output=True, text=True, errors="replace", timeout=timeout)
                 output, code, to = (r.stderr or "") + (r.stdout or ""), r.returncode, False
             except subprocess.TimeoutExpired as e:
@@ -422,7 +434,7 @@ def issue(p, title, d: Path, fname, rec, source, output, res, published) -> str:
         r += ["Output:", "", "```", _excerpt(output), "```", ""]
     r += ["<details><summary>Build and run it with Docker</summary>", "",
           f"Put {files} in one directory, then:", "",
-          "```sh", "docker build -t repro . && docker run --rm repro", "```", "",
+          "```sh", f"docker build -t repro . && docker run --rm{_run_opts(p)} repro", "```", "",
           "The Dockerfile builds the library the same way it was built when the bug was found "
           f"(same {'commit' if source.get('git') else 'source'}, package versions as of {res['pinned_to'][:10]}), "
           f"then runs `{rec['run']}`.", "",

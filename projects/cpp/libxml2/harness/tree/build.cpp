@@ -278,7 +278,7 @@ void buffer_ops(Src<128> s) {
             default: {
                 xmlBufferPtr st = xmlBufferCreateStatic((void*)t.data(), t.size());
                 if (st) {
-                    stitch::check((size_t)xmlBufferLength(st) == t.size() && !memcmp(xmlBufferContent(st), t.data(), t.size()), "static buffer");
+                    stitch::check((size_t)xmlBufferLength(st) == t.size() && (t.empty() || !memcmp(xmlBufferContent(st), t.data(), t.size())), "static buffer");
                     xmlBufferFree(st);
                 }
             }

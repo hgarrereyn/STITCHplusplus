@@ -822,13 +822,13 @@ def cmd_exec(a):
 
 
 def _drop_abort_report(lines, rep):
-    """A failed check (or an uncaught exception) aborts the process, and AddressSanitizer reports
+    """A failed check (or an uncaught exception) aborts the process, and the sanitizer reports
     the abort with a stack and registers: noise after the real report."""
     if not rep["kind"].startswith(("check failed", "uncaught")):
         return lines
     for i, l in enumerate(lines):
-        if "AddressSanitizer:DEADLYSIGNAL" in l or "ERROR: AddressSanitizer: ABRT" in l:
-            return lines[:i] + ["(AddressSanitizer's report of the abort that follows is left out)"]
+        if re.search(r"Sanitizer:DEADLYSIGNAL|ERROR: \w+Sanitizer: ABRT", l):
+            return lines[:i] + ["(the sanitizer's report of the abort that follows is left out)"]
     return lines
 
 

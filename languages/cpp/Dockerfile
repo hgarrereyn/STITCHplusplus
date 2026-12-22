@@ -24,6 +24,9 @@ ENV PATH=/stitch/bin:$PATH \
     STITCH_SANITIZERS=address \
     STITCH_LANGUAGE=cpp \
     ASAN_SYMBOLIZER_PATH=/usr/local/bin/llvm-symbolizer \
+    UBSAN_SYMBOLIZER_PATH=/usr/local/bin/llvm-symbolizer \
+    MSAN_SYMBOLIZER_PATH=/usr/local/bin/llvm-symbolizer \
+    TSAN_SYMBOLIZER_PATH=/usr/local/bin/llvm-symbolizer \
     STITCH_HOME=/stitch
 
 FROM toolchain AS base

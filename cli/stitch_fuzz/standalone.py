@@ -26,6 +26,7 @@ from pathlib import Path
 
 from . import docker, reports
 from .project import STITCH_HOME
+from .sanitizers import run_env_str
 
 SHIM = STITCH_HOME / "languages" / "cpp" / "runtime" / "standalone" / "stitch_standalone.h"
 
@@ -700,23 +701,17 @@ def compile_cmd(p, src_rel: str, binary="/tmp/stitch-standalone") -> str:
     d = str(Path(src_rel).parent) or "."
     cc = "clang" if is_c else f"clang++ -std={std}"
     tail = "" if is_c else " -lstdc++"
+    cxx = "" if is_c else " --cxx"
     # Without -fsanitize=..., clang does not link the runtime that defines weak __sanitizer_cov_*
     # stubs for the fuzz-instrumented library in the project image; -fsanitize-coverage pulls it in.
     sancov = "" if p.sanitizers else " -fsanitize-coverage=trace-pc-guard"
-    return (f"{cc} $(stitch-flags --no-cov){sancov} -I{_q(d)} -I.stitch/include {cflags} {_q(src_rel)} "
+    return (f"{cc} $(stitch-flags --no-cov{cxx}){sancov} -I{_q(d)} -I.stitch/include {cflags} {_q(src_rel)} "
             f"{ldflags}{tail} -lm -lpthread -o {binary}")
 
 
 def _q(s):
     import shlex
     return shlex.quote(str(s))
-
-
-def asan_options(leaks=False):
-    """The fuzzer's ASan settings (runtime.cpp __asan_default_options), so aborts and failed
-    allocations behave the same."""
-    return ("abort_on_error=1:symbolize=1:allocator_may_return_null=1:handle_abort=1:"
-            f"detect_stack_use_after_return=0:malloc_context_size=10:detect_leaks={1 if leaks else 0}")
 
 
 def install_shim(p):
@@ -735,11 +730,10 @@ def try_cpp(p, image, src_rel: str, timeout=60, leaks=False):
     binary = "/tmp/stitch-standalone"
     script = (compile_cmd(p, src_rel, binary) + " 2>/tmp/cc.log || { cat /tmp/cc.log >&2; exit 201; }\n"
               f"cat /tmp/cc.log >&2; echo '[repro] ---- run ----' >&2\n"
-              f"ASAN_OPTIONS={asan_options(leaks)} UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 timeout {timeout} "
+              f"{run_env_str(p.sanitizers, leaks)} timeout {timeout} "
               # unbuffered: a reproducer that prints its finding and then aborts must not lose the text
               f"stdbuf -o0 -e0 {binary} >&2\n")
-    san = p.cfg["build"].get("sanitizers")
-    env = {"STITCH_SANITIZERS": (",".join(san) if isinstance(san, list) else str(san)) or "none"} if san is not None else {}
+    env = {"STITCH_SANITIZERS": ",".join(p.sanitizers) or "none"}
     r = docker.run(p, image, ["sh", "-c", script], capture=True, env=env, timeout=timeout + 300)
     output = (r.stderr or "") + (r.stdout or "")
     if r.returncode == 201:
@@ -1081,11 +1075,10 @@ def try_many(p, image, srcs, timeout=30, leaks=False):
     one = ["#!/bin/sh", "# usage: one.sh SRC  (writes SRC.cc / SRC.run / SRC.rc)", 'src="$1"; bin="/tmp/bin-$(echo "$src" | tr / _)"',
            compile_cmd(p, "$SRC_PLACEHOLDER", "$bin").replace("'$SRC_PLACEHOLDER'", '"$src"').replace("$SRC_PLACEHOLDER", '"$src"').replace("-I. ", '-I"$(dirname "$src")" ', 1)
            + ' 2>"$src.cc" || { echo 201 > "$src.rc"; exit 0; }',
-           f'STITCH_REPRO_TRACE=1 ASAN_OPTIONS={asan_options(leaks)} UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 timeout {timeout} "$bin" >"$src.run" 2>&1; echo $? > "$src.rc"; rm -f "$bin"']
+           f'STITCH_REPRO_TRACE=1 {run_env_str(p.sanitizers, leaks)} timeout {timeout} "$bin" >"$src.run" 2>&1; echo $? > "$src.rc"; rm -f "$bin"']
     one_rel = _batch_script(p, "one.sh", "\n".join(one) + "\n")
     lst = _batch_script(p, "srcs.txt", "\n".join(str(Path(s).resolve().relative_to(p.root.resolve())) for s in srcs) + "\n")
-    san = p.cfg["build"].get("sanitizers")
-    env = {"STITCH_SANITIZERS": (",".join(san) if isinstance(san, list) else str(san)) or "none"} if san is not None else {}
+    env = {"STITCH_SANITIZERS": ",".join(p.sanitizers) or "none"}
     docker.run(p, image, ["sh", "-c", f'xargs -P "$(nproc)" -n 1 sh {one_rel} < {lst}'], capture=True, env=env,
                timeout=(timeout + 60) * len(srcs) + 300)
     res = []

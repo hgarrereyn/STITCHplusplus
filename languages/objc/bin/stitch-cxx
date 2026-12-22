@@ -5,4 +5,4 @@ for a in "$@"; do
   case "$a" in *.m|*.mm|objective-c|objective-c++) OBJC="$(cat /stitch/objc/objc-flags)";; esac
 done
 if [ -n "$STITCH_NO_INSTR" ]; then exec clang++ $OBJC "$@"; fi
-exec clang++ $(/stitch/bin/stitch-flags) $OBJC "$@"
+exec clang++ $(/stitch/bin/stitch-flags --cxx) $OBJC "$@"

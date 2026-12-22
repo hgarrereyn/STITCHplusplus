@@ -27,7 +27,7 @@ pub struct Report {
 fn skip_frame(func: &str, loc: &str) -> bool {
     const PFX: &[&str] = &[
         "__rust_try", "std::panicking", "std::panic::", "core::ops::function", "core::panicking", "core::ptr::",
-        "<core::", "<alloc::", "<std::", "alloc::", "__asan", "__interceptor", "___interceptor", "__sanitizer", "__ubsan", "__lsan", "stitch::", "stitch_", "std::",
+        "<core::", "<alloc::", "<std::", "alloc::", "__asan", "__interceptor", "___interceptor", "__sanitizer", "__ubsan", "__lsan", "__msan", "__tsan", "<null>", "stitch::", "stitch_", "std::",
         "__libc", "abort", "raise", "__pthread", "_start", "main", "libafl", "__cxa", "__gxx", "operator new",
         "operator delete", "pthread_kill", "gsignal", "__GI_", "__assert", "__interceptor_", "malloc", "calloc",
         "realloc", "free", "memcpy", "memmove", "memset", "strlen", "strcpy", "strcmp", "strncmp", "memcmp",
@@ -154,6 +154,47 @@ pub fn is_stack_overflow(kind: &str, summary: &str) -> bool {
     KINDS.iter().any(|k| kind.contains(k)) || summary.contains("Maximum call stack size exceeded")
 }
 
+/// The error line of a sanitizer report: where it starts in the line, and its kind.
+///   ==1==ERROR: AddressSanitizer: heap-use-after-free on address ...      (also UBSan, MSan, TSan: SEGV, ABRT)
+///   ==1==WARNING: MemorySanitizer: use-of-uninitialized-value
+///   WARNING: ThreadSanitizer: data race (pid=1)
+fn sanitizer_error(l: &str) -> Option<(usize, String)> {
+    for name in ["AddressSanitizer: ", "UndefinedBehaviorSanitizer: ", "MemorySanitizer: ", "ThreadSanitizer: "] {
+        let Some(p) = l.find(name) else { continue };
+        let Some(i) = ["ERROR: ", "WARNING: "].iter().find_map(|w| l[..p].ends_with(w).then(|| p - w.len())) else { continue };
+        let rest = &l[p + name.len()..];
+        // ThreadSanitizer's kinds are several words: "data race", "lock-order-inversion (potential deadlock)"
+        let k = match rest.split_once(" (pid=") {
+            Some((k, _)) => k,
+            None => rest.split_whitespace().next().unwrap_or("unknown"),
+        };
+        return Some((i, k.to_string()));
+    }
+    None
+}
+
+/// A stack line "#0 0x55 in func /path/file.c:12:3", or ThreadSanitizer's "#0 func /path/file.c:12:3
+/// (binary+0x12) (BuildId: ...)": the part from the function on.
+fn frame_tail(rest: &str, tsan: bool) -> Option<&str> {
+    let parts: Vec<&str> = rest.splitn(4, ' ').collect();
+    if parts.len() >= 4 && parts[2] == "in" {
+        return Some(parts[3]);
+    }
+    if !tsan {
+        return None;
+    }
+    let tail = rest.split_once(' ')?.1;
+    let tail = tail.split(" (BuildId: ").next().unwrap_or(tail);
+    if let Some((func, _)) = tail.split_once(" <null> (") {
+        return Some(func); // no source position (an intercepted libc function)
+    }
+    // "(binary+0x12)" follows the source position; without one it is the only location
+    Some(match tail.rfind(" (") {
+        Some(p) if tail[..p].contains(" /") && tail[p..].contains("+0x") => &tail[..p],
+        _ => tail,
+    })
+}
+
 pub fn parse_report(output: &str, status_crashed: bool, timed_out: bool) -> Report {
     let mut kind = String::new();
     let mut summary = String::new();
@@ -222,13 +263,11 @@ pub fn parse_report(output: &str, status_crashed: bool, timed_out: bool) -> Repo
             in_stack = true;
             continue;
         }
-        if let Some(i) = l.find("ERROR: AddressSanitizer: ") {
-            let rest = &l[i + "ERROR: AddressSanitizer: ".len()..];
-            let k = rest.split_whitespace().next().unwrap_or("unknown");
-            let k = if k == "SEGV" || rest.starts_with("SEGV") { "SEGV" } else { k };
-            // (the ABRT of a runtime that aborts after reporting an exception is not the bug)
+        if let Some((i, k)) = sanitizer_error(l) {
+            // (the ABRT of a runtime that aborts after reporting an exception, or of a failed check,
+            // is not the bug)
             if kind.is_empty() || !kind.starts_with("check failed") && !kind.starts_with("uncaught") && !(lang_exception && k == "ABRT") {
-                kind = k.to_string();
+                kind = k;
                 summary = l[i..].to_string();
             }
             in_stack = true;
@@ -253,9 +292,7 @@ pub fn parse_report(output: &str, status_crashed: bool, timed_out: bool) -> Repo
         if in_stack && !stack_done {
             if let Some(rest) = l.strip_prefix('#') {
                 // "#0 0x55 in func /path/file.c:12:3"
-                let parts: Vec<&str> = rest.splitn(4, ' ').collect();
-                if parts.len() >= 4 && parts[2] == "in" {
-                    let tail = parts[3];
+                if let Some(tail) = frame_tail(rest, summary.contains("ThreadSanitizer: ")) {
                     let (func, loc) = match tail.rfind(" /") {
                         Some(p) => (&tail[..p], &tail[p + 1..]),
                         None => match tail.rfind(" (") {
@@ -381,6 +418,7 @@ pub fn run_file(file: &Path, timeout: Duration) -> Report {
     };
     let mut stderr = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
+        let _t = crate::ffi::EngineThread::enter();
         let mut s = vec![];
         let _ = stderr.read_to_end(&mut s);
         String::from_utf8_lossy(&s).into_owned()
@@ -515,11 +553,14 @@ pub fn triage_dir(crash_dir: &Path, timeout: Duration, hang: Option<Duration>) -
         let results = std::sync::Mutex::new(Vec::new());
         std::thread::scope(|sc| {
             for _ in 0..jobs.min(todo.len()) {
-                sc.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(f) = todo.get(i) else { break };
-                    let r = run_file_hang(f, timeout, h);
-                    results.lock().unwrap().push((f.file_name().unwrap().to_string_lossy().into_owned(), serde_json::to_value(&r).unwrap()));
+                sc.spawn(|| {
+                    let _t = crate::ffi::EngineThread::enter();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(f) = todo.get(i) else { break };
+                        let r = run_file_hang(f, timeout, h);
+                        results.lock().unwrap().push((f.file_name().unwrap().to_string_lossy().into_owned(), serde_json::to_value(&r).unwrap()));
+                    }
                 });
             }
         });
@@ -569,12 +610,15 @@ pub fn triage_dir(crash_dir: &Path, timeout: Duration, hang: Option<Duration>) -
         let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
         std::thread::scope(|sc| {
             for _ in 0..jobs.min(unconfirmed.len()) {
-                sc.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(k) = unconfirmed.get(i) else { break };
-                    let sigs: Vec<String> =
-                        (0..2).map(|_| run_file_hang(&crash_dir.join(k), timeout, h)).map(|r| if r.crashed { r.signature } else { String::new() }).collect();
-                    results.lock().unwrap().push((k.clone(), sigs));
+                sc.spawn(|| {
+                    let _t = crate::ffi::EngineThread::enter();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(k) = unconfirmed.get(i) else { break };
+                        let sigs: Vec<String> =
+                            (0..2).map(|_| run_file_hang(&crash_dir.join(k), timeout, h)).map(|r| if r.crashed { r.signature } else { String::new() }).collect();
+                        results.lock().unwrap().push((k.clone(), sigs));
+                    }
                 });
             }
         });

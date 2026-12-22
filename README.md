@@ -98,7 +98,7 @@ and what a harness has to change to upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 | Language | Coverage | Comparisons (cmplog) | Bugs detected |
 |---|---|---|---|
-| C/C++ | SanitizerCoverage (clang) | `trace-cmp`, `memcmp`/`strcmp` hooks | ASan, UBSan, uncaught exceptions |
+| C/C++ | SanitizerCoverage (clang) | `trace-cmp`, `memcmp`/`strcmp` hooks | ASan, UBSan, MSan, TSan, uncaught exceptions |
 | Python | `sys.monitoring` line and branch events | AST rewrite of `==`, `!=`, `in`, `<` | undeclared exceptions |
 | JavaScript | Babel plugin (CommonJS hook and ESM loader) | Babel rewrite of `===` and `switch`; `String`/`Set`/`Map` hooks | undeclared exceptions, prototype pollution, unhandled rejections |
 | Java | Java agent, counters per basic block | `if_icmp`, `lcmp`, `switch`, `String.equals`/`startsWith`, `Map.get` | undeclared `Throwable`s |
@@ -106,7 +106,7 @@ and what a harness has to change to upgrade: [CHANGELOG.md](CHANGELOG.md).
 | Rust | SanitizerCoverage | `trace-compares`, ASan `memcmp` hooks | panics (including overflow checks), ASan |
 | Ruby | Prism source rewriting | rewritten `==`, `<`, `eql?`, `start_with?`, `include?`, `case`/`when` | undeclared exceptions |
 | Swift | SanitizerCoverage | `trace-cmp` | traps (bounds, overflow, nil unwrap), ASan |
-| Objective-C | SanitizerCoverage (clang, GNUstep) | `trace-cmp`, `memcmp`/`strcmp` hooks, `NSString` comparison wrappers | Objective-C exceptions, ASan, UBSan |
+| Objective-C | SanitizerCoverage (clang, GNUstep) | `trace-cmp`, `memcmp`/`strcmp` hooks, `NSString` comparison wrappers | Objective-C exceptions, ASan, UBSan, TSan |
 
 In every language, failed `check`s in your stubs and timeouts are reported too. Details:
 [`languages/README.md`](languages/README.md).

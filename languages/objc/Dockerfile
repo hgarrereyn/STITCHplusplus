@@ -61,6 +61,8 @@ ENV PATH=/stitch/bin:$PATH \
     STITCH_SANITIZERS=address \
     STITCH_LANGUAGE=objc \
     ASAN_SYMBOLIZER_PATH=/stitch/objc/symbolizer/llvm-symbolizer \
+    UBSAN_SYMBOLIZER_PATH=/stitch/objc/symbolizer/llvm-symbolizer \
+    TSAN_SYMBOLIZER_PATH=/stitch/objc/symbolizer/llvm-symbolizer \
     STITCH_HOME=/stitch
 
 FROM toolchain AS base

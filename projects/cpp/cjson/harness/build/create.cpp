@@ -32,7 +32,7 @@ STITCH_ENDPOINT(create_object);
 
 New<Json> create_int_array(Bytes<256> data) {
     std::vector<int> v(data.size() / sizeof(int));
-    memcpy(v.data(), data.data(), v.size() * sizeof(int));
+    if (!v.empty()) memcpy(v.data(), data.data(), v.size() * sizeof(int));
     cJSON* a = cJSON_CreateIntArray(v.data(), (int)v.size());
     stitch::require(a, "create_int_array failed");
     stitch::check(cJSON_GetArraySize(a) == (int)v.size(), "int array has count items");
@@ -42,7 +42,7 @@ STITCH_ENDPOINT(create_int_array);
 
 New<Json> create_float_array(Bytes<256> data) {
     std::vector<float> v(data.size() / sizeof(float));
-    memcpy(v.data(), data.data(), v.size() * sizeof(float));
+    if (!v.empty()) memcpy(v.data(), data.data(), v.size() * sizeof(float));
     cJSON* a = cJSON_CreateFloatArray(v.data(), (int)v.size());
     stitch::require(a, "create_float_array failed");
     return a;
@@ -51,7 +51,7 @@ STITCH_ENDPOINT(create_float_array);
 
 New<Json> create_double_array(Bytes<256> data) {
     std::vector<double> v(data.size() / sizeof(double));
-    memcpy(v.data(), data.data(), v.size() * sizeof(double));
+    if (!v.empty()) memcpy(v.data(), data.data(), v.size() * sizeof(double));
     cJSON* a = cJSON_CreateDoubleArray(v.data(), (int)v.size());
     stitch::require(a, "create_double_array failed");
     return a;
