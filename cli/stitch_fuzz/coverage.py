@@ -15,10 +15,11 @@ import shlex
 import shutil
 from pathlib import Path
 
-from . import docker
+from . import docker, host
 from .source import Source
 
 IGNORE = r"^(/usr/|/stitch/|/opt/)"
+IGNORE_HOST = r"^(/usr/include/|/usr/lib/|/stitch/)"  # host mode: projects can be anywhere, also below /opt
 # languages whose coverage build is clang source-based coverage of the whole harness binary
 CLANG_COV = ("cpp", "objc")
 CHUNK = 200  # programs per repro process
@@ -40,7 +41,7 @@ def build_cov(p, rev=None, quiet=False):
 
 def _script(binary, out_rel, timeout, jobs, html):
     b, o = shlex.quote(binary), shlex.quote("/project/" + out_rel)
-    ign = shlex.quote(IGNORE)
+    ign = shlex.quote(IGNORE_HOST if host.enabled() else IGNORE)
     lines = [
         "set -e",
         "rm -rf /tmp/stitch-cov && mkdir -p /tmp/stitch-cov",
@@ -222,6 +223,8 @@ def run(p, programs, out: Path, label, rev=None, timeout=10, jobs=4, html=True, 
                     runs[k] = runs.get(k, 0) + v
 
     raw = (out / "lcov.container.info").read_text()
+    if host.owns(image):
+        raw = host.virtual_lcov(p, image, raw, out / "sources")
     (out / "lcov.info").write_text(rewrite_lcov(p, out, raw))
     (out / "lcov.container.info").unlink()
     names = (out / "names.txt").read_text().splitlines()

@@ -16,6 +16,7 @@ DEFAULTS = {
     "project": {"name": None, "language": "cpp", "stitch_version": None},
     "source": {"git": None, "rev": None, "path": None, "submodules": False, "keep_git": False},
     "docker": {"dockerfile": "Dockerfile", "platform": None, "build_args": {}},
+    "host": {"build": None, "env": {}},
     "build": {"cflags": [], "ldflags": [], "sanitizers": ["address"], "std": "c++17"},
     "fuzz": {"timeout_ms": 2000, "max_nodes": 24, "jobs": 1, "exceptions": "finding", "persistent": None},
 }

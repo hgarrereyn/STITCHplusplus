@@ -9,6 +9,7 @@
 #   languages   the CLI flow on each language's demo project: tests/smoke.sh for C/C++ and
 #               tests/languages.py for the others (build, check, probe, fuzz, crashes, minimize,
 #               exec, write, try, repro, cov; C/C++ also bisects).
+#   host        the same flow without Docker (host mode, STITCH_BACKEND=host), on the runner itself.
 #   ci-ok       a single status that passes only when every job above passed. Make this the one
 #               required check in the branch protection rule / ruleset for main.
 name: ci
@@ -43,7 +44,7 @@ jobs:
           [ "$(/tmp/venv/bin/stitch --version)" = "stitch-fuzz $v" ] || { echo "wheel version != __version__ $v"; exit 1; }
           /tmp/venv/bin/stitch --help > /dev/null
           /tmp/venv/bin/stitch guide > /dev/null
-          for t in stubs probe triage reproducers coverage stitch-toml cli cpp python javascript java go rust ruby swift objc; do
+          for t in stubs probe triage reproducers coverage stitch-toml cli host cpp python javascript java go rust ruby swift objc; do
             /tmp/venv/bin/stitch guide $t > /dev/null || { echo "stitch guide $t failed"; exit 1; }
           done
           /tmp/venv/bin/stitch skill /tmp/skills && test -f /tmp/skills/stitch/SKILL.md
@@ -176,13 +177,73 @@ jobs:
           done
           true
 
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [cpp, python, javascript, java, go, rust, ruby]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: host mode (${{ matrix.lang }})
+    env:
+      STITCH_BACKEND: host
+      STITCH_SMOKE_SECS: "180"
+      STITCH_TEST_SECS: "120"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        if: matrix.lang == 'javascript'
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        if: matrix.lang == 'java'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v5
+        if: matrix.lang == 'go'
+        with:
+          go-version: "1.24.2"
+          cache: false
+      - uses: ruby/setup-ruby@v1
+        if: matrix.lang == 'ruby'
+        with:
+          ruby-version: "3.4"
+      - name: LLVM
+        if: matrix.lang == 'cpp' || matrix.lang == 'rust'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18 lld-18
+      - name: Rust nightly
+        if: matrix.lang == 'rust'
+        run: |
+          n=$(PYTHONPATH=cli python -c 'from stitch_fuzz import host; print(host.RUST_NIGHTLY)')
+          rustup toolchain install "$n" --profile minimal --component llvm-tools
+      - name: no Docker
+        run: sudo systemctl stop docker.socket docker.service && ! docker info > /dev/null 2>&1
+      - run: bin/stitch setup --lang ${{ matrix.lang }}
+      - name: CLI flow (C/C++)
+        if: matrix.lang == 'cpp'
+        run: tests/smoke.sh
+      - name: CLI flow
+        if: matrix.lang != 'cpp'
+        run: python3 tests/languages.py --secs "$STITCH_TEST_SECS" ${{ matrix.lang }}
+      - name: logs on failure
+        if: failure()
+        run: |
+          for f in ~/.cache/stitch/logs/*.log examples/*/.stitch/campaigns/*/w*.log; do
+            [ -f "$f" ] && { echo "::group::$f"; tail -200 "$f"; echo "::endgroup::"; }
+          done
+          true
+
   ci-ok:
     if: always()
-    needs: [package, engine, languages]
+    needs: [package, engine, languages, host]
     runs-on: ubuntu-24.04
     steps:
       - name: every job passed
         run: |
           echo '${{ toJSON(needs) }}'
           [ "${{ needs.package.result }}" = success ] && [ "${{ needs.engine.result }}" = success ] \
-            && [ "${{ needs.languages.result }}" = success ]
+            && [ "${{ needs.languages.result }}" = success ] && [ "${{ needs.host.result }}" = success ]

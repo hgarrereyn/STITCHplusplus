@@ -1,4 +1,4 @@
-"""stitch: build, fuzz, triage and reproduce STITCH++ harnesses (everything runs in Docker)."""
+"""stitch: build, fuzz, triage and reproduce STITCH++ harnesses (in Docker, or with --host directly on this machine)."""
 import argparse
 import json
 import os
@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import docker, lints, reports
+from . import docker, host, lints, reports
 from .project import STITCH_HOME, Project, ProjectError, find_project
 from .source import Source, SourceError
 
@@ -76,7 +76,7 @@ def _build(project, rev=None, image_only=False, harness_only=False, no_cache=Fal
     docker.check_docker()
     st = project.load_state()
     base_tag = docker.base_tag(project.language, project.sanitizers)
-    if (harness_only and st.get("image") and docker.image_exists(st["image"]) and rev is None
+    if (harness_only and docker.image_usable(st.get("image")) and rev is None
             and st.get("base") == base_tag and not rebuild_base):
         image, ident, commit = st["image"], st.get("ident"), st.get("commit")
     else:
@@ -185,10 +185,6 @@ def programs(d: Path, pattern=""):
     return [f for f in d.glob(f"{pattern}/*.stp" if pattern else "*.stp") if not f.name.startswith(".")]
 
 
-def container_name(p, name):
-    return f"stitch-{p.name}-{name}"
-
-
 def start_campaign(p, name, secs=None, jobs=1, only=None, fresh=False, detach=True, extra=()):
     info = build(p, harness_only=True, quiet=True)
     if not info["result"].get("ok"):
@@ -196,12 +192,18 @@ def start_campaign(p, name, secs=None, jobs=1, only=None, fresh=False, detach=Tr
             sys.stderr.write(e["output"])
         die("harness build failed")
     cdir = p.campaign_dir(name)
-    cname = container_name(p, name)
+    cname = docker.container_name(p, name)
     stc = docker.container_state(cname)
     if stc and stc.get("Running"):
         die(f"campaign '{name}' is already running (stitch stop {name})")
     if stc:
         docker.remove(cname)
+    try:  # started with the other backend (Docker or host mode)?
+        other = json.loads((cdir / "campaign.json").read_text()).get("container")
+    except (OSError, ValueError):
+        other = None
+    if other and other != cname and (docker.container_state(other) or {}).get("Running"):
+        die(f"campaign '{name}' is already running (stitch stop {name})")
     if fresh and cdir.exists():
         shutil.rmtree(cdir)
     elif cdir.exists() and name != "probe":
@@ -238,7 +240,7 @@ def start_campaign(p, name, secs=None, jobs=1, only=None, fresh=False, detach=Tr
         args += ["--only", only]
     args += list(extra)
     seed = random.randint(1, 1 << 40)
-    lines = ["#!/bin/sh", "cd /project", f"export STITCH_EXCEPTIONS={fz.get('exceptions', 'finding')}"]
+    lines = ["#!/bin/sh", 'cd "${STITCH_PROJECT_DIR:-/project}"', f"export STITCH_EXCEPTIONS={fz.get('exceptions', 'finding')}"]
     for i in range(jobs):
         sync = " ".join(f"--sync {rel}/w{j}/corpus" for j in range(jobs) if j != i)
         lines.append(f"{rel}/bin/fuzzer fuzz --out {rel}/w{i} --seed {seed + i} {' '.join(args)} {sync} > {rel}/w{i}.log 2>&1 &")
@@ -373,6 +375,12 @@ def summary_line(s):
             f"{s['crashes_saved']} crash/timeout programs saved")
 
 
+def _where(meta):
+    if host.owns(meta["container"]):
+        return f"on this machine, process group {(docker.container_state(meta['container']) or {}).get('Pid')}"
+    return f"container {meta['container']}"
+
+
 def cmd_fuzz(a):
     p = find_project(a.project)
     jobs = a.jobs or p.cfg["fuzz"]["jobs"]
@@ -395,7 +403,7 @@ def cmd_fuzz(a):
                   + (f":\n{detail}" if detail else ""))
         return
     meta = start_campaign(p, a.name, secs=a.secs, jobs=jobs, only=a.only, fresh=a.fresh, detach=True)
-    out(meta, f"campaign '{a.name}' started in the background ({workers}, container {meta['container']}).\n"
+    out(meta, f"campaign '{a.name}' started in the background ({workers}, {_where(meta)}).\n"
               f"  stitch status {a.name}     progress + what blocks the fuzzer\n"
               f"  stitch crashes {a.name}    triage crashes\n"
               f"  stitch stop {a.name}")
@@ -906,17 +914,19 @@ def cmd_sample(a):
 def cmd_shell(a):
     p = find_project(a.project)
     st = p.load_state()
-    if not st.get("image") or not docker.image_exists(st["image"]):
+    if not docker.image_usable(st.get("image")):
         build(p, image_only=True)
         st = p.load_state()
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    if host.owns(st["image"]):
+        host.shell(p, st["image"], cmd)
     os.execvp("docker", docker.run_args(p, st["image"], tty=True) + (cmd or ["bash"]))
 
 
 SKILL = STITCH_HOME / "skill" / "stitch"
 # The agent guide: skill/stitch/reference/<topic>.md (the docs site serves the same files).
 GUIDES = {"": "reference/overview.md",
-          **{t: f"reference/{t}.md" for t in ("stubs", "probe", "triage", "reproducers", "coverage", "stitch-toml", "cli",
+          **{t: f"reference/{t}.md" for t in ("stubs", "probe", "triage", "reproducers", "coverage", "stitch-toml", "cli", "host",
                                               "cpp", "python", "javascript", "java", "go", "rust", "ruby", "swift", "objc")}}
 
 
@@ -957,20 +967,20 @@ def cmd_skill(a):
 def cmd_setup(a):
     from . import __version__
     docker.check_docker()
-    if docker._run(["docker", "buildx", "version"], capture_output=True).returncode != 0:
+    if not host.enabled() and docker._run(["docker", "buildx", "version"], capture_output=True).returncode != 0:
         die("docker buildx is missing (install the buildx plugin)")
     if not JSON:
-        print(f"[stitch] stitch-fuzz {__version__}, docker ok")
+        print(f"[stitch] stitch-fuzz {__version__}, " + ("host mode (no Docker)" if host.enabled() else "docker ok"))
     from .project import normalize_language
     langs = [normalize_language(l) for x in (a.lang or ["cpp"]) for l in x.split(",")]
     if "all" in langs:
-        langs = list(docker.LANGUAGES)
+        langs = list(host.LANGUAGES if host.enabled() else docker.LANGUAGES)
     images = {lang: docker.ensure_base(lang, rebuild=a.rebuild) for lang in langs}
     tag = ", ".join(images.values())
     res = {"ok": True, "version": __version__, "base_image": tag, "images": images}
     if a.skill or a.skill_dir:
         res["skill"] = str(install_skill(skill_dir(a.user, a.skill_dir)))
-    out(res, f"ready: base image {tag}" + (f"\nskill installed in {res['skill']}" if "skill" in res else "")
+    out(res, ("ready: " + ", ".join(images) + " (host mode)" if host.enabled() else f"ready: base image {tag}") + (f"\nskill installed in {res['skill']}" if "skill" in res else "")
         + "\nnext: stitch init DIR --git URL --rev REV   (guide: stitch guide)")
 
 
@@ -1029,7 +1039,9 @@ def cmd_repro(a):
     p = find_project(a.project)
     f, b = resolve_crash(p, a.crash, campaign=a.campaign)
     d = make_repro(p, f, b, Path(a.output) if a.output else None, run=not a.no_run)
-    out({"ok": True, "dir": str(d)}, f"reproducer: {d}\n  run it anywhere with docker: {d}/run.sh")
+    verified = not a.no_run and not host.enabled()
+    out({"ok": True, "dir": str(d), "verified": (d / "verified.txt").read_text().startswith("verified") if verified else None},
+        f"reproducer: {d}\n  run it anywhere with docker: {d}/run.sh")
 
 
 def cmd_report(a):
@@ -1057,7 +1069,9 @@ def cmd_report(a):
     print(f"  library pinned to {res['source']}; packages as of {res['pinned_to']}")
     if not res["plain"]:
         print("  note: it still uses the STITCH++ stand-in (shim file included); shrink it to plain library code for a cleaner report")
-    if not res["published_toolchain"]:
+    if host.enabled():
+        print("  note: not verified, because it needs Docker and this is host mode: run run.sh on a machine with Docker")
+    elif not res["published_toolchain"]:
         print("  note: no published toolchain image for this stitch-fuzz version: the Dockerfile builds only on this machine")
     if st and st not in ("same", "crash"):
         sys.exit(1)
@@ -1257,16 +1271,19 @@ def main(argv=None):
                                  epilog="Start with `stitch guide` (how to write and debug harnesses).")
     ap.add_argument("-C", "--project", default=None, help="project directory (default: search upwards for stitch.toml)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--host", action="store_true", help="run directly on this machine instead of in Docker, for a machine that "
+                    "is itself a sandbox (same as STITCH_BACKEND=host; `stitch guide host`)")
     from . import __version__
     ap.add_argument("--version", action="version", version=f"stitch-fuzz {__version__}")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-C", "--project", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="machine-readable output")
+    common.add_argument("--host", action="store_true", default=argparse.SUPPRESS, help="run without Docker (`stitch guide host`)")
     sp = ap.add_subparsers(dest="cmd", required=True)
     _add = sp.add_parser
     sp.add_parser = lambda *x, **k: _add(*x, parents=[common], **k)
 
-    s = sp.add_parser("setup", help="check Docker and get the base image (run once per version)")
+    s = sp.add_parser("setup", help="check Docker (or, with --host, this machine's tools) and get the base image (run once per version)")
     s.add_argument("--skill", action="store_true", help="also install the agent skill in ./.claude/skills")
     s.add_argument("--skill-dir", help="install the agent skill into this skills directory")
     s.add_argument("--user", action="store_true", help="with --skill: install into ~/.claude/skills")
@@ -1413,11 +1430,11 @@ def main(argv=None):
     s.add_argument("--seed", type=int, default=1)
     s.set_defaults(fn=cmd_sample)
 
-    s = sp.add_parser("shell", help="shell in the project image (project mounted at /project)")
+    s = sp.add_parser("shell", help="shell in the project image (project mounted at /project), or with --host in its environment")
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_shell)
 
-    s = sp.add_parser("guide", help="print the agent guide (topics: stubs, probe, triage, reproducers, coverage, stitch-toml, cli, or a language)")
+    s = sp.add_parser("guide", help="print the agent guide (topics: stubs, probe, triage, reproducers, coverage, stitch-toml, cli, host, or a language)")
     s.add_argument("topic", nargs="?", help="a file of the guide, or a language: its harness API (api is cpp); default: the overview")
     s.add_argument("--spec", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_guide)
@@ -1429,6 +1446,8 @@ def main(argv=None):
 
     a = ap.parse_args(argv)
     JSON = a.json
+    if a.host:
+        os.environ["STITCH_BACKEND"] = "host"
     if getattr(a, "project", None):
         # like `git -C`: run as if started there, so relative paths (-o, files) resolve inside it
         a.project = str(Path(a.project).resolve())

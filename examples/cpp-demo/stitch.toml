@@ -4,6 +4,9 @@ name = "cpp-demo"
 [source]
 path = "lib"
 
+[host]   # building without Docker (`stitch --host`)
+build = "make libkv.a CC=\"$CC\""
+
 [build]
 cflags = ["-I/src"]
 ldflags = ["/src/libkv.a"]

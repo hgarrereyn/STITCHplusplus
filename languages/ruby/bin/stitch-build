@@ -11,6 +11,7 @@ stitch.toml [ruby]: include = ["gem", ...] (gems or path prefixes to measure; de
 """
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -18,16 +19,19 @@ import sys
 import tomllib
 from pathlib import Path
 
+STITCH = os.environ.get("STITCH_HOME", "/stitch")
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default="/project")
+    ap.add_argument("--project", default=os.environ.get("STITCH_PROJECT_DIR", "/project"))
     ap.add_argument("--out", default=None)
     ap.add_argument("--target", default="all")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     proj = Path(a.project).resolve()
-    cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
+    conf = Path(os.environ.get("STITCH_CONFIG") or proj / "stitch.toml")  # host mode: a copy with host paths
+    cfg = tomllib.loads(conf.read_text()) if conf.exists() else {}
     rb = cfg.get("ruby", {})
     out = Path(a.out) if a.out else proj / ".stitch" / "build"
     if not out.is_absolute():
@@ -43,9 +47,9 @@ def main():
                  'export STITCH_PROJECT="$HERE/app"']
     head = ["#!/bin/sh", 'HERE="$(cd "$(dirname "$0")" && pwd)"'] + env_lines
     (out / "fuzzer").write_text("\n".join(head + [
-        'export STITCH_WORKER="ruby --yjit /stitch/ruby/bin/stitch-rb worker --project \'$HERE/app\'"',
-        'exec /stitch/bin/stitch-engine "$@"', ""]))
-    (out / "repro").write_text("\n".join(head + ['exec ruby /stitch/ruby/bin/stitch-rb --project "$HERE/app" "$@"', ""]))
+        f'export STITCH_WORKER="ruby --yjit {STITCH}/ruby/bin/stitch-rb worker --project \'$HERE/app\'"',
+        f'exec {STITCH}/bin/stitch-engine "$@"', ""]))
+    (out / "repro").write_text("\n".join(head + [f'exec ruby {STITCH}/ruby/bin/stitch-rb --project "$HERE/app" "$@"', ""]))
     for f in ("fuzzer", "repro"):
         (out / f).chmod(0o755)
     r = subprocess.run([str(out / "repro"), "--manifest"], capture_output=True, text=True, cwd=proj)

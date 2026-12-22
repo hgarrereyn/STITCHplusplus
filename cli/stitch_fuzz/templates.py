@@ -468,6 +468,33 @@ OBJC_EXAMPLE = """// Stubs: STITCH_ENDPOINT(ReturnType, name, parameters...) { b
 // }
 """
 
+# [host] build of `stitch init` (TOML values): the library build without Docker, for `stitch --host`.
+# Runs in /src; /src, /deps, /project and /stitch stand for their places on the host.
+HOST_BUILD = {
+    "cpp": '"cmake -B build -DBUILD_SHARED_LIBS=OFF && cmake --build build -j$(nproc)"',
+    "python": '"pip install /src"',
+    "javascript": '"npm install --omit=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund && cd /deps && npm install /src"',
+    "java": """'''
+mvn -q -B -DskipTests -Dmaven.javadoc.skip=true -Drat.skip=true package \\
+  dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/deps
+cp $(ls target/*.jar | grep -vE -- '-(sources|tests|test-sources|javadoc)\\.jar$') /deps/
+'''""",
+    "go": '"go mod download"',
+    "rust": '""   # nothing to build first: the harness crate depends on /src',
+    "ruby": '"if ls *.gemspec >/dev/null 2>&1; then gem build *.gemspec && gem install ./*.gem; fi"\nenv = { RUBYLIB = "/src/lib" }',
+}
+
+
+def _host_section(language) -> str:
+    """The [host] section for a new stitch.toml ('' when host mode does not support the language)."""
+    if language not in HOST_BUILD:
+        return ""
+    head = "\n[host]   # building without Docker, for `stitch --host` in a sandbox (`stitch guide host`)\n"
+    if language == "cpp":  # as in the Dockerfile, only the user knows the command
+        return head + f"# build = {HOST_BUILD[language]}\n"
+    return head + f"build = {HOST_BUILD[language]}\n"
+
+
 LANGS = {
     "cpp": {"toml": TOML, "dockerfile": DOCKERFILE, "files": {"harness/objects.hpp": OBJECTS, "harness/api/example.cpp": EXAMPLE},
             "steps": ["edit Dockerfile until `stitch build --image-only` works",
@@ -561,6 +588,7 @@ def init_project(root: Path, name=None, git=None, rev=None, path=None, language=
     # the release this harness is written for: the CLI refuses other versions (`stitch upgrade` moves it)
     pin = (f'stitch_version = "{__version__}"   # STITCH++ release: pip install stitch-fuzz=={__version__}; '
            '`stitch upgrade` moves to a newer one')
+    toml = toml.replace(f"[source]\n{source}\n", f"[source]\n{source}\n{_host_section(language)}", 1)
     toml = toml.replace("[project]\n", f"[project]\n{pin}\n", 1)
     (root / "stitch.toml").write_text(toml)
     (root / "Dockerfile").write_text(t["dockerfile"].format(name=name))

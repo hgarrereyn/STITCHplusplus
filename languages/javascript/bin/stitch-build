@@ -11,6 +11,7 @@ stitch.toml [javascript]: include = ["pkg", ...] (packages to instrument; defaul
 """
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -18,18 +19,20 @@ import sys
 import tomllib
 from pathlib import Path
 
-RUNTIME = "/stitch/javascript/node_modules/stitch/main.js"
+STITCH = os.environ.get("STITCH_HOME", "/stitch")
+RUNTIME = f"{STITCH}/javascript/node_modules/stitch/main.js"
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default="/project")
+    ap.add_argument("--project", default=os.environ.get("STITCH_PROJECT_DIR", "/project"))
     ap.add_argument("--out", default=None)
     ap.add_argument("--target", default="all")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     proj = Path(a.project).resolve()
-    cfg = tomllib.loads((proj / "stitch.toml").read_text()) if (proj / "stitch.toml").exists() else {}
+    conf = Path(os.environ.get("STITCH_CONFIG") or proj / "stitch.toml")  # host mode: a copy with host paths
+    cfg = tomllib.loads(conf.read_text()) if conf.exists() else {}
     js = cfg.get("javascript", {})
     out = Path(a.out) if a.out else proj / ".stitch" / "build"
     if not out.is_absolute():
@@ -46,7 +49,7 @@ def main():
             'export STITCH_PROJECT="$HERE/app"']
     (out / "fuzzer").write_text("\n".join(head + [
         f'export STITCH_WORKER="{node} {RUNTIME} worker --project \'$HERE/app\'"',
-        'exec /stitch/bin/stitch-engine "$@"', ""]))
+        f'exec {STITCH}/bin/stitch-engine "$@"', ""]))
     (out / "repro").write_text("\n".join(head + [f'exec {node} {RUNTIME} --project "$HERE/app" "$@"', ""]))
     for f in ("fuzzer", "repro"):
         (out / f).chmod(0o755)

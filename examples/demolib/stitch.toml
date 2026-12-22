@@ -5,6 +5,9 @@ name = "demolib"
 [source]
 path = "../demolib-src"   # local checkout, used as-is (uncommitted changes included)
 
+[host]   # building without Docker (`stitch --host`)
+build = "make libmsg.a CC=\"$CC\""
+
 [build]
 # How the harness compiles and links against the library *inside the project image*.
 # The library source is at /src (see Dockerfile).

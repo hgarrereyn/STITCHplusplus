@@ -5,5 +5,8 @@ language = "javascript"
 [source]
 path = "lib"
 
+[host]   # building without Docker (`stitch --host`)
+build = "cd /deps && npm install /src"
+
 [javascript]
 include = ["kvjs"]

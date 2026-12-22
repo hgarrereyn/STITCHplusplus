@@ -9,9 +9,12 @@ Per language: build, check, probe, fuzz, crashes (a planted bug in the library),
 write (the standalone file reproduces the crash; a program with a Val parameter replays), try (a file that does not crash is rejected),
 repro (a verified Docker folder), report (a plain reproducer crashes in its own Dockerfile) and cov
 (lcov with library lines).
+
+With STITCH_BACKEND=host everything runs without Docker; repro and report then only write their files.
 """
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STITCH = str(ROOT / "bin" / "stitch")
+HOST = os.environ.get("STITCH_BACKEND") == "host"
 
 # language -> (library file that a planted bug crashes in, a program that does not crash)
 DEMOS = {
@@ -137,8 +141,10 @@ def test(lang, secs):
     step("repro")
     with tempfile.TemporaryDirectory() as t:
         r = run(p, "repro", c, "-o", f"{t}/r")
-        ver = Path(f"{t}/r/verified.txt").read_text()
-        if "verified: same crash" not in ver:
+        ver = "" if HOST else Path(f"{t}/r/verified.txt").read_text()
+        if HOST and not Path(f"{t}/r/run.sh").exists():
+            raise Fail("repro: no run.sh")
+        if not HOST and "verified: same crash" not in ver:
             raise Fail(f"repro not verified ({ver.strip()})\n{r.stderr[-2000:]}")
 
     step("report")
@@ -149,7 +155,7 @@ def test(lang, secs):
     (out / name).write_text(code)
     with tempfile.TemporaryDirectory() as t:
         d = js(run(p, "report", str(out / name), "-o", f"{t}/r", check=False))
-        if (d.get("check") or {}).get("status") != "crash":
+        if not HOST and (d.get("check") or {}).get("status") != "crash":
             raise Fail(f"report: the plain reproducer does not crash in its own Dockerfile: {d}")
         for f in ("Dockerfile", "run.sh", "ISSUE.md"):
             if not (Path(t) / "r" / f).exists():
@@ -171,7 +177,7 @@ def main():
     if set(a.langs) - set(DEMOS):
         ap.error(f"unknown language: {' '.join(set(a.langs) - set(DEMOS))}")
     failed = []
-    for lang in a.langs or DEMOS:
+    for lang in a.langs or [l for l in DEMOS if not HOST or l not in ("swift", "objc")]:
         print(f"{lang}:", flush=True)
         try:
             test(lang, a.secs)
