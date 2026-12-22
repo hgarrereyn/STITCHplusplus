@@ -25,6 +25,16 @@
 #include "stitch.h"
 #include "stitch_abi.h"
 
+// Functions built without sanitizer checks: coverage and report hooks, and what they call.
+#define STITCH_HOOK __attribute__((no_sanitize("address", "undefined", "integer", "memory", "thread")))
+
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#define STITCH_MSAN 1
+#include <sanitizer/msan_interface.h>
+#endif
+#endif
+
 namespace stitch {
 namespace detail {
 
@@ -155,7 +165,7 @@ static StitchCmplog* cmplog() {
     return g_cmplog;
 }
 
-static uint32_t fnv1a(const void* data, size_t n) {
+STITCH_HOOK static uint32_t fnv1a(const void* data, size_t n) {
     uint32_t h = 2166136261u;
     const uint8_t* p = (const uint8_t*)data;
     for (size_t i = 0; i < n; i++) {
@@ -1536,15 +1546,43 @@ static int run_program(const std::vector<PNode>& nodes, bool trace) {
 using namespace stitch;
 using namespace stitch::detail;
 
+// Around each call from the engine (Rust, not instrumented), for MemorySanitizer: what the engine
+// writes keeps the state the memory had before. Its arguments are marked as initialized here, and
+// the libc functions it calls itself (write, memcmp) do not check theirs: main_fuzzer.cpp turns the
+// checks off for the engine, and they are on while the runtime and the harness run.
+struct EngineCall {
+#ifdef STITCH_MSAN
+    static inline bool from_engine = false;
+    EngineCall(const void* in = nullptr, size_t n = 0) {
+        if (from_engine) __msan_scoped_enable_interceptor_checks();
+        if (in && n) __msan_unpoison(in, n);
+    }
+    ~EngineCall() {
+        if (from_engine) __msan_scoped_disable_interceptor_checks();
+    }
+#else
+    EngineCall(const void* = nullptr, size_t = 0) {}
+#endif
+};
+
 extern "C" {
 
+void stitch_enter_engine(void) {
+#ifdef STITCH_MSAN
+    EngineCall::from_engine = true;
+    __msan_scoped_disable_interceptor_checks();
+#endif
+}
+
 const char* stitch_manifest(void) {
+    EngineCall call;
     static std::string m;
     m = build_manifest();
     return m.c_str();
 }
 
 void stitch_init_once(void) {
+    EngineCall call;
     static bool done = false;
     if (done) return;
     done = true;
@@ -1553,7 +1591,7 @@ void stitch_init_once(void) {
     for (auto fn : reg().inits) fn();
 }
 
-int stitch_exec(const uint8_t* prog, size_t len, uint32_t flags) {
+static int exec_program(const uint8_t* prog, size_t len, uint32_t flags) {
     std::vector<PNode> nodes;
     if (!parse_program(prog, len, nodes)) {
         results()->n_nodes = 0;
@@ -1563,6 +1601,11 @@ int stitch_exec(const uint8_t* prog, size_t len, uint32_t flags) {
     return run_program(nodes, flags & 1);
 }
 
+int stitch_exec(const uint8_t* prog, size_t len, uint32_t flags) {
+    EngineCall call(prog, len);
+    return exec_program(prog, len, flags);
+}
+
 void stitch_set_plan(const char* path) {
     if (g_plan) fclose(g_plan);
     g_plan = path ? fopen(path, "w") : nullptr;
@@ -1570,6 +1613,7 @@ void stitch_set_plan(const char* path) {
 }
 
 int stitch_run_file(const char* path, uint32_t flags) {
+    EngineCall call(path, path ? strlen(path) + 1 : 0);
     FILE* f = fopen(path, "rb");
     if (!f) {
         fprintf(stderr, "[stitch] cannot open %s\n", path);
@@ -1580,7 +1624,7 @@ int stitch_run_file(const char* path, uint32_t flags) {
     size_t n;
     while ((n = fread(buf, 1, sizeof buf, f)) > 0) data.insert(data.end(), buf, buf + n);
     fclose(f);
-    return stitch_exec(data.data(), data.size(), flags);
+    return exec_program(data.data(), data.size(), flags);
 }
 
 uint8_t* stitch_edges(size_t* n_edges) {
@@ -1595,12 +1639,14 @@ int stitch_datatype_count(void) { return (int)reg().datatypes.size(); }
 int stitch_has_decoder(int dt) { return dt >= 0 && dt < (int)reg().datatypes.size() && reg().datatypes[dt].decoder; }
 
 size_t stitch_decode(int dt, const uint8_t* choices, size_t n, uint8_t* out, size_t cap) {
+    EngineCall call(choices, n);
     auto v = decode_param(dt, choices, n, 1, cap);
     if (!v.empty()) memcpy(out, v.data(), v.size());
     return v.size();
 }
 
 size_t stitch_generate(int dt, uint64_t seed, const uint8_t* prefix, size_t plen, uint8_t* out, size_t cap) {
+    EngineCall call(prefix, plen);
     auto& r = reg();
     if (dt < 0 || dt >= (int)r.datatypes.size() || !r.datatypes[dt].decoder) return 0;
     Source s(prefix, std::min(plen, cap), cap);
@@ -1618,6 +1664,7 @@ size_t stitch_generate(int dt, uint64_t seed, const uint8_t* prefix, size_t plen
 }
 
 size_t stitch_decode_spans(int dt, const uint8_t* choices, size_t n, uint32_t* out, size_t max_spans) {
+    EngineCall call(choices, n);
     auto& r = reg();
     if (dt < 0 || dt >= (int)r.datatypes.size() || !r.datatypes[dt].decoder) return 0;
     Source s(choices, n, n);
@@ -1633,6 +1680,7 @@ size_t stitch_decode_spans(int dt, const uint8_t* choices, size_t n, uint32_t* o
 }
 
 size_t stitch_decode_items(int dt, const uint8_t* choices, size_t n, uint32_t* out, size_t max_items) {
+    EngineCall call(choices, n);
     auto& r = reg();
     if (dt < 0 || dt >= (int)r.datatypes.size() || !r.datatypes[dt].decoder) return 0;
     Source s(choices, n, n);
@@ -1649,6 +1697,7 @@ size_t stitch_decode_items(int dt, const uint8_t* choices, size_t n, uint32_t* o
 }
 
 void stitch_dict_add(int dt, const uint8_t* tok, size_t len) {
+    EngineCall call(tok, len);
     auto& r = reg();
     if (dt < 0 || dt >= (int)r.datatypes.size()) return;
     auto& d = r.datatypes[dt].dict;
@@ -1660,9 +1709,9 @@ void stitch_dict_add(int dt, const uint8_t* tok, size_t len) {
 // SanitizerCoverage: edges (hit counts) and comparisons (cmplog)
 // ------------------------------------------------------------------------------------------
 // The hooks below run on every edge and comparison of the code under test. They only touch the
-// runtime's own maps, so they are built without sanitizer checks (the runtime is otherwise compiled
-// with the harness's sanitizers): with ASan, the edge hook alone did three shadow checks per edge.
-#define STITCH_HOOK __attribute__((no_sanitize("address", "undefined")))
+// runtime's own maps, so they are built without sanitizer checks (STITCH_HOOK; the runtime is
+// otherwise compiled with the harness's sanitizers): with ASan, the edge hook alone did three shadow
+// checks per edge.
 
 void __sanitizer_cov_trace_pc_guard_init(uint32_t* start, uint32_t* stop) {
     if (start == stop || *start) return;
@@ -1774,10 +1823,32 @@ void stitch_cmplog_reset(void) {
     cmplog()->count = 0;
 }
 
-// ASan error hook: remember where the bug is so the engine can keep distinct crashes apart.
+// Sanitizer report hooks: remember where the bug is so the engine can keep distinct crashes apart.
 uintptr_t __asan_get_report_pc() __attribute__((weak));
 void __asan_on_error() {
     if (g_results && __asan_get_report_pc) g_results->crash_pc = (uint64_t)__asan_get_report_pc();
+}
+
+// UBSan: the check and its source position.
+void __ubsan_get_current_report_data(const char** kind, const char** msg, const char** file, unsigned* line,
+                                     unsigned* col, char** addr) __attribute__((weak));
+STITCH_HOOK void __ubsan_on_report(void) {
+    if (!g_results || !__ubsan_get_current_report_data) return;
+    const char *kind = nullptr, *msg = nullptr, *file = nullptr;
+    unsigned line = 0, col = 0;
+    char* addr = nullptr;
+    __ubsan_get_current_report_data(&kind, &msg, &file, &line, &col, &addr);
+    uint32_t h = (kind ? fnv1a(kind, strlen(kind)) : 0) ^ ((file ? fnv1a(file, strlen(file)) : 0) * 31u);
+    g_results->crash_pc = (1ull << 63) | ((uint64_t)(h & 0x7fffffffu) << 32) | (line << 10) ^ col;
+}
+
+// Every other report of UBSan, MSan and TSan (bad accesses, uninitialized values, races): their
+// summary line names the kind and the place. ASan has the hook above (fuzzing turns its summary off).
+STITCH_HOOK void __sanitizer_report_error_summary(const char* summary) {
+    if (!summary) return;
+    size_t n = strlen(summary);
+    if (g_results && !g_results->crash_pc) g_results->crash_pc = (1ull << 63) | fnv1a(summary, n);
+    if (write(2, summary, n) < 0 || write(2, "\n", 1) < 0) return;
 }
 
 // Sanitizer defaults: crash on the first error with SIGABRT so the fork executor sees it.
@@ -1785,6 +1856,16 @@ const char* __asan_default_options() {
     return "abort_on_error=1:detect_leaks=0:symbolize=1:allocator_may_return_null=1:handle_abort=1:"
            "detect_stack_use_after_return=0:malloc_context_size=10";
 }
-const char* __ubsan_default_options() { return "print_stacktrace=1:halt_on_error=1:abort_on_error=1"; }
+const char* __ubsan_default_options() {
+    return "print_stacktrace=1:halt_on_error=1:abort_on_error=1:handle_abort=1:allocator_may_return_null=1";
+}
+const char* __msan_default_options() {
+    return "abort_on_error=1:symbolize=1:allocator_may_return_null=1:handle_abort=1:malloc_context_size=10";
+}
+const char* __tsan_default_options() {
+    // die_after_fork=0: workers are forked, and the library may start threads in them
+    return "halt_on_error=1:abort_on_error=1:symbolize=1:allocator_may_return_null=1:handle_abort=1:"
+           "die_after_fork=0:atexit_sleep_ms=0";
+}
 
 }  // extern "C"

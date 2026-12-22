@@ -8,7 +8,8 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from ..project import STITCH_HOME
-from ..standalone import asan_options, read_plan
+from ..sanitizers import run_env_str
+from ..standalone import read_plan
 from . import comment_safe
 
 FILENAME = "repro.m"
@@ -249,7 +250,7 @@ def write(p, plan: Path, header):
 def run_script(p, src_rel, timeout=60):
     return (f"stitch-build --standalone {shlex.quote(src_rel)} --out /tmp/stitch-standalone >/tmp/build.log 2>&1 "
             f"|| {{ grep -E 'error' /tmp/build.log >&2; exit 201; }}; cat /tmp/build.log >&2; echo '[repro] ---- run ----' >&2; "
-            f"ASAN_OPTIONS={asan_options()} timeout {timeout} /tmp/stitch-standalone")
+            f"{run_env_str(p.sanitizers)} timeout {timeout} /tmp/stitch-standalone")
 
 
 def build_hint(src_rel):

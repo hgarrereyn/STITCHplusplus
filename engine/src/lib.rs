@@ -140,12 +140,16 @@ fn real_main(args: Vec<String>) -> Result<i32, String> {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let asan = std::env::var("ASAN_OPTIONS").unwrap_or_default();
                 let ubsan = std::env::var("UBSAN_OPTIONS").unwrap_or_default();
+                let msan = std::env::var("MSAN_OPTIONS").unwrap_or_default();
+                let tsan = std::env::var("TSAN_OPTIONS").unwrap_or_default();
                 let err = std::process::Command::new(exe)
                     .args(&args)
                     .env("STITCH_FUZZ_REEXEC", "1")
                     // small quarantine: parent + every worker would otherwise keep 256 MB of freed memory
                     .env("ASAN_OPTIONS", format!("{asan}:symbolize=0:print_summary=0:quarantine_size_mb=16:malloc_context_size=0:max_malloc_fill_size=0"))
                     .env("UBSAN_OPTIONS", format!("{ubsan}:symbolize=0"))
+                    .env("MSAN_OPTIONS", format!("{msan}:symbolize=0:malloc_context_size=1"))
+                    .env("TSAN_OPTIONS", format!("{tsan}:symbolize=0"))
                     .exec();
                 return Err(format!("re-exec failed: {err}"));
             }

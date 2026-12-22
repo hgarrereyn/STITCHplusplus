@@ -16,6 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import sanitizers as sanitizer_lib
 from .project import STITCH_HOME
 
 
@@ -200,8 +201,9 @@ def ensure_base(lang="cpp", sanitizers=("address",), rebuild=False) -> str:
     if vtag != tag and not image_exists(vtag):
         san = ",".join(sanitizers) if sanitizers else "none"
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "Dockerfile").write_text(f"FROM {tag}\nENV STITCH_SANITIZERS={san}\n")
-            _buildx(["-t", vtag, d], build_log("base-variant"), f"base variant ({san})", quiet=True)
+            (Path(d) / "Dockerfile").write_text("\n".join([f"FROM {tag}"] + sanitizer_lib.image_lines(sanitizers)) + "\n")
+            _buildx(["-t", vtag, d], build_log("base-variant"), f"the {lang} image for the sanitizers {san}",
+                    quiet="memory" not in sanitizers)  # builds a C++ standard library: takes a minute
     return vtag
 
 
@@ -280,6 +282,8 @@ def run_args(project, image, *, name=None, detach=False, tty=False, extra_mounts
     if name:
         args += ["--name", name]
     args += ["-v", f"{project.root}:/project", "-w", workdir, "--shm-size=1g", "--cap-add=SYS_PTRACE"]
+    if project.language in sanitizer_lib.SUPPORTED:
+        args += sanitizer_lib.docker_run_args(project.sanitizers)
     for src, dst in extra_mounts:
         args += ["-v", f"{src}:{dst}"]
     if platform.system() == "Linux":

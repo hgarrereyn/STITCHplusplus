@@ -244,9 +244,10 @@ stitch::log("n=%d", n);               // printed by `stitch exec --trace`
 STITCH_INIT { lib_global_init(); }    // runs once per process, before any stub
 ```
 
-These are bugs: AddressSanitizer reports (and UBSan with `sanitizers = ["address", "undefined"]`),
-other crashes (segfault, abort, failed `assert`), uncaught C++ exceptions (unless
-`exceptions = "bail"`), failed `stitch::check`, and programs that run past `timeout_ms`.
+These are bugs: AddressSanitizer reports (and UBSan with `sanitizers = ["address", "undefined"]`;
+MSan, TSan and others: `stitch guide stitch-toml`, Sanitizers), other crashes (segfault, abort,
+failed `assert`), uncaught C++ exceptions (unless `exceptions = "bail"`), failed `stitch::check`, and
+programs that run past `timeout_ms`.
 
 ## Attributes
 

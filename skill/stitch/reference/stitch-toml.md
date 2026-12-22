@@ -129,9 +129,32 @@ Objective-C; `sanitizers` to every compiled language.
 |---|---|---|
 | `cflags` | `[]` | Compiler flags for the harness, e.g. `["-I/src/include"]`. |
 | `ldflags` | `[]` | Libraries to link, e.g. `["/src/build/libfoo.a"]` or `["-L/src/build", "-lfoo"]`. Objective-C: GNUstep Base is linked already. |
-| `sanitizers` | `["address"]` | `"address"`, `"undefined"` (UBSan), or `[]`. Also used by the library build (the compiler wrappers read it) and by Rust when `[rust] sanitizers` is not set. |
+| `sanitizers` | `["address"]` | See [Sanitizers](#sanitizers). Also used by the library build (the compiler wrappers read it) and by Rust when `[rust] sanitizers` is not set. |
 | `std` | `"c++17"` | `-std=` for C++ and Objective-C++ harness files. |
 | `sources` | C/C++: `harness/**/*.{cpp,cc,cxx,c}`; Objective-C: `harness/**/*.{m,mm,c}` | Harness source globs, relative to the project folder. |
+
+### Sanitizers
+
+| `sanitizers` | Finds | Languages |
+|---|---|---|
+| `["address"]` | invalid memory accesses (ASan) | C/C++, Objective-C, Rust, Swift |
+| `["address", "undefined"]` or `["undefined"]` | undefined behavior (UBSan), except its `vptr` and `function` checks | C/C++, Objective-C |
+| `["memory"]` | uses of uninitialized memory (MSan) | C/C++ |
+| `["thread"]` | data races and lock-order inversions (TSan), when a stub makes the library use threads | C/C++, Objective-C |
+| `["address", "integer"]` | also unsigned wraparound and implicit conversions that lose data: legal, but often a bug | C/C++, Objective-C |
+| `[]` | no sanitizer: only crashes (not for Swift) | C/C++, Objective-C, Rust |
+
+- `"address"`, `"memory"` and `"thread"` cannot be combined. Each goes with `"undefined"`, `"integer"`
+  or a single UBSan check (`"signed-integer-overflow"`).
+- `"memory"`: the first build also compiles an instrumented C++ standard library (about a minute; it
+  downloads the LLVM sources from GitHub). Everything the library links must be built in the
+  Dockerfile with `$CC` / `$CXX`: what a prebuilt package (`apt-get install libfoo-dev`) writes looks
+  uninitialized and is reported.
+- `"memory"` and `"thread"` containers run with `--security-opt seccomp=unconfined`: these sanitizers
+  turn address randomization off for themselves, which Docker's default profile refuses. If the
+  library's own build runs programs it compiled and they abort in `docker build`, lower the
+  randomization on the host: `sudo sysctl vm.mmap_rnd_bits=28`.
+- Memory leaks are not reported (`"leak"` is refused): programs end without freeing every object.
 
 ## [fuzz]
 

@@ -1,0 +1,8 @@
+# UndefinedBehaviorSanitizer checks that report legal C/C++ (unsigned wraparound, implicit
+# conversions): the standard library and the STITCH++ runtime do both on purpose. Real undefined
+# behavior is still reported everywhere.
+[{unsigned-integer-overflow,unsigned-shift-base,implicit-unsigned-integer-truncation,implicit-signed-integer-truncation,implicit-integer-sign-change}]
+src:*/include/c++/*
+src:/usr/include/*
+src:/usr/local/include/*
+src:/stitch/*

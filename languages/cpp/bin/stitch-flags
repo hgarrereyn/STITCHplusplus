@@ -2,17 +2,40 @@
 # Print the compiler flags for STITCH++ builds.
 #   default            sanitizers (STITCH_SANITIZERS, comma list) + fuzzing coverage + cmplog
 #   --no-cov           sanitizers only (the runtime and generated code)
+#   --cxx              the command is clang++: with MemorySanitizer, also use the instrumented libc++
 #   STITCH_COVERAGE=1  source-based coverage for `stitch cov`, no sanitizers; --no-cov prints
 #                      plain debug flags
+COV=1; CXX_MODE=
+for a in "$@"; do
+  case "$a" in --no-cov) COV=;; --cxx) CXX_MODE=1;; esac
+done
 if [ -n "$STITCH_COVERAGE" ]; then
-  if [ "$1" = "--no-cov" ]; then echo "-g -O0"; else echo "-g -O0 -fprofile-instr-generate -fcoverage-mapping"; fi
+  if [ -z "$COV" ]; then echo "-g -O0"; else echo "-g -O0 -fprofile-instr-generate -fcoverage-mapping"; fi
   exit 0
 fi
 SAN="${STITCH_SANITIZERS:-address}"
 FLAGS="-g -O1 -fno-omit-frame-pointer -gline-tables-only"
-[ -n "$SAN" ] && [ "$SAN" != "none" ] && FLAGS="$FLAGS -fsanitize=$SAN"
-case ",$SAN," in *,undefined,*) FLAGS="$FLAGS -fno-sanitize=vptr,function -fno-sanitize-recover=undefined";; esac
-if [ "$1" != "--no-cov" ]; then
+[ "$SAN" != "none" ] && FLAGS="$FLAGS -fsanitize=$SAN"
+UBSAN=  # any UndefinedBehaviorSanitizer check: "undefined", or a single check / group
+for s in $(echo "$SAN" | tr , ' '); do
+  case "$s" in
+    none|address|thread) ;;
+    memory)
+      FLAGS="$FLAGS -fsanitize-memory-track-origins"
+      # the C++ standard library must be instrumented too, or everything it writes looks uninitialized
+      [ -n "$CXX_MODE" ] && FLAGS="$FLAGS --start-no-unused-arguments -stdlib=libc++ -nostdinc++ -isystem /stitch/msan/include/c++/v1 -L/stitch/msan/lib --end-no-unused-arguments"
+      ;;
+    undefined) UBSAN=1; FLAGS="$FLAGS -fno-sanitize=vptr,function";;
+    *) UBSAN=1;;
+  esac
+done
+if [ -n "$UBSAN" ]; then
+  FLAGS="$FLAGS -fno-sanitize-recover=all"
+  # checks for legal but suspicious code ("integer", ...) skip system headers and the runtime
+  case ",$SAN," in ,undefined,|,address,undefined,|,undefined,address,) ;;
+    *) FLAGS="$FLAGS -fsanitize-ignorelist=/stitch/runtime/sanitizer-ignorelist.txt";; esac
+fi
+if [ -n "$COV" ]; then
   FLAGS="$FLAGS -fsanitize-coverage=trace-pc-guard,trace-cmp"
   FLAGS="$FLAGS -fno-builtin-memcmp -fno-builtin-strcmp -fno-builtin-strncmp -fno-builtin-strcasecmp -fno-builtin-strncasecmp -fno-builtin-strstr -fno-builtin-memmem -fno-builtin-bcmp"
 fi

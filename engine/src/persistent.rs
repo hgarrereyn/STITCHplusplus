@@ -315,7 +315,9 @@ unsafe fn fork_bare() -> libc::pid_t {
     type ForkFn = unsafe extern "C" fn() -> libc::pid_t;
     static F: std::sync::OnceLock<Option<ForkFn>> = std::sync::OnceLock::new();
     let f = F.get_or_init(|| {
-        if std::env::var_os("STITCH_ATFORK").is_some() {
+        // ThreadSanitizer runs a thread of its own in every process: it needs its fork handling
+        let tsan = !libc::dlsym(libc::RTLD_DEFAULT, c"__tsan_init".as_ptr()).is_null();
+        if tsan || std::env::var_os("STITCH_ATFORK").is_some() {
             return None;
         }
         let p = libc::dlsym(libc::RTLD_DEFAULT, c"_Fork".as_ptr());

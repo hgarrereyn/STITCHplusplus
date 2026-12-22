@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import docker, reports
+from . import docker, reports, sanitizers
 from .project import STITCH_HOME
 from .source import Source
 
@@ -33,7 +33,7 @@ cd "$(dirname "$0")"
 ID={rid}
 # on Linux, run as the calling user so files written into this folder stay yours
 U=""; [ "$(uname)" = Linux ] && U="--user $(id -u):$(id -g) -e HOME=/tmp"
-P="{platform}"   # stitch.toml [docker] platform
+{security}P="{platform}"   # stitch.toml [docker] platform
 # the STITCH++ toolchain: the published image this reproducer was made with (pinned), else built
 # from stitch/ (also when STITCH_REPRO_BUILD=1, e.g. after editing stitch/)
 TOOLCHAIN={toolchain}
@@ -145,11 +145,14 @@ def make_repro(p, crash: Path, bucket, outdir: Path = None, run=True) -> Path:
     tag_id = re.sub(r"[^a-z0-9_.-]", "-", f"{p.name}-{rid}".lower())
     toolchain = docker.published_toolchain(p.language) or ""
     from .report import pin_time, pin_lines
-    pins = "\n".join(l for l in pin_lines(pin_time(image, f"stitch/{p.language}-toolchain:{docker.toolchain_hash(p.language)}"))
+    # the library is built with the project's sanitizers, as the harness is (from its stitch.toml)
+    pins = "\n".join(l for l in sanitizers.image_lines(p.sanitizers) + pin_lines(pin_time(image, f"stitch/{p.language}-toolchain:{docker.toolchain_hash(p.language)}"))
                       if not l.startswith("#"))
     plat = p.cfg["docker"].get("platform") or ""
     buildargs = "".join(f" --build-arg {shlex.quote(f'{k}={v}')}" for k, v in (p.cfg["docker"].get("build_args") or {}).items())
-    sh.write_text(RUN_SH.format(title=title, rid=tag_id, fetch=fetch, context=context,
+    security = sanitizers.docker_run_args(p.sanitizers)
+    sh.write_text(RUN_SH.format(title=title, security=f'U="$U {" ".join(security)}"  # the sanitizer turns address randomization off\n' if security else "",
+                                rid=tag_id, fetch=fetch, context=context,
                                 platform=f"--platform {plat}" if plat else "", buildargs=buildargs, limit=limit, toolchain=f'"{toolchain}"', version=__version__, pins=pins,
                                 standalone=STANDALONE_CPP if p.language == "cpp" else STANDALONE_LANG))
     sh.chmod(0o755)
@@ -283,7 +286,7 @@ def _stub_source(harness_dir: Path, name: str, language="cpp"):
 def _sanitizer_excerpt(output: str, limit=45):
     """The sanitizer report: error line, access, stacks (runtime frames dropped)."""
     lines = output.splitlines()
-    start = next((i for i, l in enumerate(lines) if "ERROR: AddressSanitizer" in l or "runtime error:" in l
+    start = next((i for i, l in enumerate(lines) if reports.SANITIZER_ERROR.search(l) or "runtime error:" in l
                   or "CHECK FAILED" in l or "UNCAUGHT EXCEPTION" in l or l.startswith("[stitch] EXCEPTION in ")
                   or l.startswith(("panic: ", "fatal error: "))), None)
     if start is None:
@@ -390,11 +393,11 @@ def attach_standalone(p, d: Path, sdir: Path = None):
     if (sdir / "try.txt").exists():
         shutil.copy2(sdir / "try.txt", out / "try.txt")
     if p.language == "cpp":
-        from .standalone import compile_cmd, asan_options
+        from .standalone import compile_cmd
         if "stitch_standalone.h" in main.read_text():
             shutil.copy2(sdir / "stitch_standalone.h", out / "stitch_standalone.h")
         cmd = compile_cmd(p, main.name, "/tmp/repro").replace("-I. -I.stitch/include", "-I.")
-        (out / "build.sh").write_text(f"set -e\n{cmd}\nASAN_OPTIONS={asan_options()} /tmp/repro\n")
+        (out / "build.sh").write_text(f"set -e\n{cmd}\n{sanitizers.run_env_str(p.sanitizers)} /tmp/repro\n")
     else:
         from . import writers
         w = writers.get(p.language)
@@ -422,7 +425,7 @@ def standalone_readme(d: Path, language="cpp") -> str:
         fence = "c" if main.suffix == ".c" else "cpp"
         plain = "stitch_standalone.h" not in code
         how = ("Run it: `./run.sh --standalone` (builds the library at the pinned commit, compiles this file with "
-               "AddressSanitizer, runs it). Build line: `" + (out / "build.sh").read_text().splitlines()[1] + "`")
+               "the same sanitizers, runs it). Build line: `" + (out / "build.sh").read_text().splitlines()[1] + "`")
     else:
         from . import writers
         fence = FENCE.get(language, "")

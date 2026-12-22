@@ -810,3 +810,9 @@ id STValue(NSString* datatype, const char* bytes, size_t len, size_t max) {
 }
 
 }  // extern "C"
+
+// ThreadSanitizer: libobjc2 and GNUstep Base take their own locks in different orders (class
+// initialization), which is reported before any stub runs. Races are still reported.
+extern "C" const char* __tsan_default_suppressions() {
+    return "deadlock:libobjc.so\ndeadlock:libgnustep-base.so\n";
+}
